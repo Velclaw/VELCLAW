@@ -13,12 +13,17 @@ const OPECLAX_REPOSITORY = 'https://github.com/zskbot/OPECLAX.AI'
 const OPECLAX_BRANCH = 'feat/opeclax-cloudflare-preview'
 
 function normalizedRepo(value: string) {
-  return value.trim().replace(/\.git$/i, '').replace(/\/$/, '').toLowerCase()
+  return value
+    .trim()
+    .replace(/\.git$/i, '')
+    .replace(/\/$/, '')
+    .toLowerCase()
 }
 
 function mapStatus(build: CloudflareBuild): HostingDeploymentResult['status'] {
   if (build.build_outcome === 'success') return 'ready'
-  if (build.build_outcome === 'fail' || build.build_outcome === 'cancelled' || build.build_outcome === 'terminated') return 'failed'
+  if (build.build_outcome === 'fail' || build.build_outcome === 'cancelled' || build.build_outcome === 'terminated')
+    return 'failed'
   if (build.status === 'queued' || build.status === 'initializing') return 'queued'
   if (build.status === 'stopped') return 'failed'
   return 'building'
@@ -50,7 +55,10 @@ export class CloudflareWorkersBuildsProvider implements HostingProviderAdapter {
     })
     const payload = (await response.json().catch(() => null)) as CloudflareEnvelope<T> | null
     if (!response.ok || !payload?.success) {
-      const reason = payload?.errors?.map((item) => item.message).filter(Boolean).join('; ')
+      const reason = payload?.errors
+        ?.map((item) => item.message)
+        .filter(Boolean)
+        .join('; ')
       throw new Error(`Cloudflare Workers Builds API failed (${response.status}): ${reason || 'request failed'}`)
     }
     return payload.result
@@ -76,7 +84,9 @@ export class CloudflareWorkersBuildsProvider implements HostingProviderAdapter {
     )
     const preview = previews.find((item) => item.branch === OPECLAX_BRANCH)
     if (!preview?.preview_id) {
-      throw new Error('Cloudflare Preview for feat/opeclax-cloudflare-preview is not registered; enable Workers Builds Previews first')
+      throw new Error(
+        'Cloudflare Preview for feat/opeclax-cloudflare-preview is not registered; enable Workers Builds Previews first',
+      )
     }
     const build = await this.request<CloudflareBuild>(
       `/builds/workers/${encodeURIComponent(scriptTag)}/previews/${encodeURIComponent(preview.preview_id)}/builds`,
@@ -99,7 +109,10 @@ export class CloudflareWorkersBuildsProvider implements HostingProviderAdapter {
       externalId,
       url: build.preview_url || null,
       status: mapStatus(build),
-      logs: entries.map((entry) => [entry.timestamp, entry.level, entry.message].filter(Boolean).join(' ')).filter(Boolean).slice(-200),
+      logs: entries
+        .map((entry) => [entry.timestamp, entry.level, entry.message].filter(Boolean).join(' '))
+        .filter(Boolean)
+        .slice(-200),
     }
   }
 }
