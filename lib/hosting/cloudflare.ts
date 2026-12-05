@@ -20,6 +20,7 @@ function mapStatus(build: CloudflareBuild): HostingDeploymentResult['status'] {
   if (build.build_outcome === 'success') return 'ready'
   if (build.build_outcome === 'fail' || build.build_outcome === 'cancelled' || build.build_outcome === 'terminated') return 'failed'
   if (build.status === 'queued' || build.status === 'initializing') return 'queued'
+  if (build.status === 'stopped') return 'failed'
   return 'building'
 }
 
@@ -38,14 +39,13 @@ export class CloudflareWorkersBuildsProvider implements HostingProviderAdapter {
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const { accountId, apiToken } = this.config()
+    const headers = new Headers(init?.headers)
+    headers.set('Authorization', `Bearer ${apiToken}`)
+    headers.set('Accept', 'application/json')
+    if (init?.body) headers.set('Content-Type', 'application/json')
     const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}${path}`, {
       ...init,
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...init?.headers,
-      },
+      headers,
       cache: 'no-store',
     })
     const payload = (await response.json().catch(() => null)) as CloudflareEnvelope<T> | null
