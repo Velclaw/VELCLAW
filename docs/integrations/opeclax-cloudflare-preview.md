@@ -70,3 +70,30 @@ Read-only inventory found:
 ## Validation status
 
 Audit and branch creation only. No application code, Worker, Pages project, DNS, secrets, database or deployment resource has been changed by this audit. Build/test status remains not run for this integration branch.
+
+## Implemented Preview integration surface
+
+- OPECLAX now has a dedicated Wrangler configuration at `wrangler.velclaw-preview.jsonc`.
+- The dedicated Worker name is `opeclax-velclaw-preview`; it binds only to the newly created D1 database `opeclax-velclaw-preview-db`.
+- The existing root `wrangler.jsonc` remains untouched.
+- Cloudflare Workers Builds repository connection was created for GitHub repository `zskbot/OPECLAX.AI`.
+- VELCLAW now includes a Cloudflare Workers Builds provider restricted to the exact OPECLAX repository and branch `feat/opeclax-cloudflare-preview`.
+- The provider requires a full commit SHA, rejects custom domains, triggers a commit-pinned build, and exposes authenticated status/log lookup at `GET /api/deployments/cloudflare/:id`.
+
+## VELCLAW provider environment
+
+Configure these values only in the VELCLAW Preview/Staging runtime, never in source control:
+
+- `VELCLAW_HOSTING_PROVIDER=cloudflare`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_API_TOKEN` (dedicated least-privilege token; do not reuse another project's token)
+- `CLOUDFLARE_WORKER_SCRIPT_TAG` (system-generated tag returned after the dedicated Worker exists)
+
+Cloudflare Workers Builds also requires a dedicated build token UUID. Do not reuse build tokens belonging to Okk, OCodeJS, or another project.
+
+## Remaining gates
+
+- Dedicated Cloudflare API token and build token are not yet provisioned. The current Cloudflare OAuth connection does not have API Tokens Read/Write scope, so token creation cannot be completed through this connection.
+- The Worker script and Workers Builds configuration are not yet created. They must be created after a dedicated token is provisioned and verified.
+- CI and OpenNext dry-run must pass on the exact integration branch commit before deploying the application.
+- D1 remains empty. No migration has run; `/api/health` is expected to report degraded until schema and required runtime secrets are configured through an explicitly approved step.
