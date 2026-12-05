@@ -1,0 +1,72 @@
+# OPECLAX.AI — Cloudflare Preview integration audit
+
+Date: 2026-12-06
+Control plane: VELCLAW
+Application repository: https://github.com/zskbot/OPECLAX.AI
+Integration branch: `feat/opeclax-cloudflare-preview`
+
+## Decision
+
+Use VELCLAW as the control plane for repository inventory, build orchestration, deployment status and logs. Use Cloudflare Workers/OpenNext as the application runtime. Keep OPECLAX.AI in its own GitHub repository. Do not vendor the app into VELCLAW.
+
+## Repository baselines
+
+- VELCLAW main baseline: `4c7ac66280e58e8e30e8a6424e265fbf460f3579`.
+- OPECLAX.AI main baseline: `b5e58572bc8cf27c2e5a801331b0d6191b32989d`.
+- Both repositories are writable through the connected GitHub integration.
+- This branch is isolated from both default branches.
+
+## VELCLAW findings
+
+- Next.js 16.4.5, React 19.2.1, TypeScript, pnpm 10.15.1.
+- Hosting adapter currently supports `render`, `velclawhost`, and `self-hosted`.
+- `lib/hosting/index.ts` has no Cloudflare adapter.
+- `POST /api/deployments` is session-protected and validates GitHub URL, branch, project name, commit SHA, environment variable names/values, and custom domain before delegating to the selected adapter.
+- A previous branch named `feat/cloudflare-unified-pages-preview` is stale/diverged from main (11 commits ahead, 32 behind) and contains only a static Pages scaffold. It is not a safe implementation base.
+- Root `AGENTS.md` contains instructions describing a Vercel CLI monorepo rather than the actual VELCLAW application. Treat package.json and source code as authoritative for this integration; correct the instruction file only in a separately reviewed change.
+
+## OPECLAX.AI findings
+
+- Next.js 15.5.29, React 19.1.1, Prisma 6.19.0, OpenNext Cloudflare 1.20.19, Wrangler 4.169.0.
+- Existing scripts include `build`, `cf:build`, `cf:preview`, Prisma validation and tests.
+- `open-next.config.ts` uses `defineCloudflareConfig()`.
+- `wrangler.jsonc` currently names the Worker `okk`; do not use this config for the new isolated OPECLAX Preview deployment.
+- `wrangler.jsonc` references an existing Preview D1 binding and a separate preview override. Do not run migrations or point a new deployment at a production database.
+- Existing `opeclax`, `opeclax-preview`, and PR-preview Workers are present in the connected Cloudflare account. Their scripts/bindings are existing resources and must not be overwritten.
+- The CI workflow runs npm install, Prisma validation, lint, TypeScript, tests, Next build and OpenNext build. Several steps use `continue-on-error`; the final checklist is the actual gate.
+- Root `AGENTS.md` is incongruent: it describes the Vercel CLI monorepo. Do not rely on it for OPECLAX stack instructions.
+
+## Cloudflare account and resource evidence
+
+The account ID declared in OPECLAX's existing Wrangler preview variables matches the connected Cloudflare account containing the existing `opeclax` and `opeclax-preview` Workers. This identifies the intended account for Preview work.
+
+Read-only inventory found:
+- Existing Workers: `opeclax`, `opeclax-preview`, `opeclax-pr1-c67178a-preview`.
+- No existing Cloudflare Pages project sourced from `zskbot/OPECLAX.AI`.
+- The existing Workers do not have a Cloudflare Workers Builds configuration registered under their script names.
+- The Cloudflare Workers Builds API is available, but creating a build configuration requires a valid Worker script tag, repository connection and build-token UUID. These must be verified before any resource creation.
+
+## Safe implementation plan
+
+1. Add a dedicated Cloudflare hosting adapter to VELCLAW. Keep the existing Render, VelclawHost and self-hosted adapters unchanged.
+2. Make deployment target explicit and Preview-only. Reject `main`, production aliases, custom domains and non-preview environment names for this integration path.
+3. Add a dedicated OPECLAX Preview Wrangler config with a unique Worker name. Never deploy using the existing `name: okk` config or the existing `opeclax` Worker.
+4. Use a separate Preview D1 database only after verifying its ID and bindings. No D1 migrations in the first deployment pass.
+5. Connect GitHub to Cloudflare Workers Builds only after verifying the repository connection and token requirements. Do not add secrets to source files or print secret values.
+6. Build and deploy the integration branch only. Capture build UUID, commit SHA, Preview URL and logs.
+7. Run read-only HTTP smoke tests for `/`, `/api/health`, and unauthenticated API guards. Do not create accounts, API keys, or database records.
+8. Expose deployment status and logs in VELCLAW after the provider adapter has been verified.
+
+## Explicit safety boundaries
+
+- No changes to either `main` branch.
+- No PR merge.
+- No Production deployment, production route, or custom domain.
+- No DNS changes.
+- No secret value reads, writes, rotations or commits.
+- No D1 migration, data mutation or schema change.
+- Do not overwrite the existing `opeclax`, `opeclax-preview`, `okk`, or other Workers.
+
+## Validation status
+
+Audit and branch creation only. No application code, Worker, Pages project, DNS, secrets, database or deployment resource has been changed by this audit. Build/test status remains not run for this integration branch.
