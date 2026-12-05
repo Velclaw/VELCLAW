@@ -10,7 +10,10 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
     const { id } = await context.params
     const provider = getHostingProviderAdapter()
     if (!provider.getDeployment) {
-      return NextResponse.json({ error: 'The selected hosting provider does not support deployment status lookup' }, { status: 501 })
+      return NextResponse.json(
+        { error: 'The selected hosting provider does not support deployment status lookup' },
+        { status: 501 },
+      )
     }
     const deployment = await provider.getDeployment(id)
     return NextResponse.json({ deployment }, { status: 200 })
