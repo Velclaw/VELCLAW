@@ -71,10 +71,17 @@ export class CloudflareWorkersBuildsProvider implements HostingProviderAdapter {
       throw new Error('Custom domains are disabled for the OPECLAX Preview provider')
     }
 
-    const build = await this.request<CloudflareBuild>(`/builds/workers/${encodeURIComponent(scriptTag)}/builds`, {
-      method: 'POST',
-      body: JSON.stringify({ commit_hash: input.commitSha }),
-    })
+    const previews = await this.request<Array<{ preview_id: string; branch: string }>>(
+      `/builds/workers/${encodeURIComponent(scriptTag)}/previews`,
+    )
+    const preview = previews.find((item) => item.branch === OPECLAX_BRANCH)
+    if (!preview?.preview_id) {
+      throw new Error('Cloudflare Preview for feat/opeclax-cloudflare-preview is not registered; enable Workers Builds Previews first')
+    }
+    const build = await this.request<CloudflareBuild>(
+      `/builds/workers/${encodeURIComponent(scriptTag)}/previews/${encodeURIComponent(preview.preview_id)}/builds`,
+      { method: 'POST', body: JSON.stringify({ commit_hash: input.commitSha }) },
+    )
     const id = build.build_uuid
     if (!id) throw new Error('Cloudflare did not return a build UUID')
     return { provider: 'cloudflare', externalId: id, url: null, status: mapStatus(build), logs: [] }
