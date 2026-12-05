@@ -6,6 +6,7 @@ import {
 } from './providers'
 import { RenderHostingProvider } from './render'
 import { VelclawHostProvider } from './velclawhost'
+import { CloudflareWorkersBuildsProvider } from './cloudflare'
 
 class SelfHostedProvider implements HostingProviderAdapter {
   readonly name = 'self-hosted' as const
@@ -28,6 +29,7 @@ export function getHostingProviderAdapter(): HostingProviderAdapter {
   const provider = getHostingProvider()
   if (provider === 'render') return new RenderHostingProvider()
   if (provider === 'velclawhost') return new VelclawHostProvider()
+  if (provider === 'cloudflare') return new CloudflareWorkersBuildsProvider()
   return new SelfHostedProvider()
 }
 
