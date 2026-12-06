@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Boxes,
@@ -123,6 +123,31 @@ const projects: Project[] = [
   },
 ]
 
+type LiveProject = {
+  id: string
+  defaultBranch?: string
+  ciStatus?: Project['ci']
+  pullRequests?: Array<{ number: number; title: string; url: string; headRef: string }>
+  workflowRuns?: Array<{ name: string; status: string; conclusion: string | null }>
+  error?: string
+}
+
+type LiveData = {
+  fetchedAt: string
+  github: { status: string; projects: LiveProject[] }
+  cloudflare: {
+    status: string
+    accounts: Array<{
+      id: string
+      label: string
+      status: string
+      workers: string[]
+      pages: string[]
+      databases: Array<{ name: string; id: string }>
+    }>
+  }
+}
+
 const navItems = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'projects', label: 'Projects', icon: Boxes },
@@ -186,10 +211,55 @@ export default function EcosystemDashboardPage() {
   const [filter, setFilter] = useState('all')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [selected, setSelected] = useState('all')
+  const [liveData, setLiveData] = useState<LiveData | null>(null)
+  const [liveError, setLiveError] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/ecosystem/live', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Live API unavailable')
+        return (await response.json()) as LiveData
+      })
+      .then((data) => {
+        if (active) setLiveData(data)
+      })
+      .catch(() => {
+        if (active) setLiveError(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const displayProjects = useMemo(
+    () =>
+      projects.map((project) => {
+        const live = liveData?.github.projects.find((item) => item.id === project.id)
+        if (!live || live.error) return project
+        const latestPr = live.pullRequests?.[0]
+        const latestRun = live.workflowRuns?.[0]
+        return {
+          ...project,
+          branch: latestPr?.headRef ?? live.defaultBranch ?? project.branch,
+          pr: latestPr ? String(latestPr.number) : '—',
+          prLabel: latestPr?.title ?? 'No open PR',
+          ci: live.ciStatus ?? 'unknown',
+          note: latestRun
+            ? `${latestRun.name} · ${latestRun.status}${latestRun.conclusion ? ` / ${latestRun.conclusion}` : ''}`
+            : 'No recent workflow run',
+          href: latestPr?.url ?? project.href,
+        }
+      }),
+    [liveData],
+  )
+
+  const primaryCloudflare = liveData?.cloudflare.accounts.find((account) => account.label === 'Primary')
+  const autobotCloudflare = liveData?.cloudflare.accounts.find((account) => account.label === 'AutoBot')
 
   const filtered = useMemo(
     () =>
-      projects.filter((project) => {
+      displayProjects.filter((project) => {
         const matchesQuery = `${project.name} ${project.repo} ${project.stack} ${project.note}`
           .toLowerCase()
           .includes(query.toLowerCase())
@@ -197,7 +267,7 @@ export default function EcosystemDashboardPage() {
         const matchesSelected = selected === 'all' || project.id === selected
         return matchesQuery && matchesFilter && matchesSelected
       }),
-    [query, filter, selected],
+    [query, filter, selected, displayProjects],
   )
 
   const nav = (
@@ -213,7 +283,7 @@ export default function EcosystemDashboardPage() {
         >
           <Icon size={15} />
           {label}
-          {id === 'projects' && <span className="ml-auto text-[10px] text-white/30">05</span>}
+          {id === 'projects' && <span className="ml-auto text-[10px] text-white/30">{displayProjects.length.toString().padStart(2, '0')}</span>}
         </button>
       ))}
     </nav>
@@ -236,7 +306,7 @@ export default function EcosystemDashboardPage() {
           {nav}
           <div className="mt-8 border-t border-white/[.08] pt-5">
             <div className="mb-3 px-3 text-[9px] font-semibold uppercase tracking-[.2em] text-white/25">Projects</div>
-            {projects.map((project) => (
+            {displayProjects.map((project) => (
               <button
                 key={project.id}
                 onClick={() => {
@@ -294,7 +364,7 @@ export default function EcosystemDashboardPage() {
             </div>
             <div className="flex items-center gap-2">
               <span className="hidden items-center gap-2 border border-amber-300/20 bg-amber-300/[.06] px-2.5 py-1.5 text-[10px] text-amber-200 sm:flex">
-                <span className="h-1.5 w-1.5 bg-amber-300" /> READ-ONLY SNAPSHOT
+                <span className="h-1.5 w-1.5 bg-amber-300" /> {liveData ? 'LIVE READ-ONLY' : 'LIVE CONNECTION PENDING'}
               </span>
               <a
                 href="https://github.com/Velclaw/VELCLAW"
@@ -322,7 +392,12 @@ export default function EcosystemDashboardPage() {
                 </p>
               </div>
               <div className="flex items-center gap-2 text-[10px] text-white/35">
-                <span className="h-1.5 w-1.5 bg-amber-300" /> Data snapshot · 06 Dec 2026 · Not live-synced
+                <span className="h-1.5 w-1.5 bg-amber-300" />{' '}
+                {liveData
+                  ? `Live data · ${new Date(liveData.fetchedAt).toLocaleString()}`
+                  : liveError
+                    ? 'Live API unavailable · showing last-known snapshot'
+                    : 'Connecting to GitHub and Cloudflare…'}
               </div>
             </div>
 
@@ -358,7 +433,7 @@ export default function EcosystemDashboardPage() {
                     <h2 className="text-xs font-semibold">Project health</h2>
                     <p className="mt-1 text-[10px] text-white/35">Trạng thái xác minh gần nhất theo từng dự án</p>
                   </div>
-                  <span className="text-[9px] text-white/25">5 PROJECTS</span>
+                  <span className="text-[9px] text-white/25">{displayProjects.length} PROJECTS</span>
                 </div>
                 <div className="space-y-4">
                   {projects.map((project) => (
@@ -394,18 +469,31 @@ export default function EcosystemDashboardPage() {
                 <div className="border border-white/[.08] p-3">
                   <div className="text-[10px] text-white/35">PRIMARY ACCOUNT</div>
                   <div className="mt-1 text-[11px] font-medium">f9b95733 · Main ecosystem</div>
-                  <div className="mt-2 text-[9px] text-emerald-300">Connected in primary integration</div>
+                  <div className="mt-2 text-[9px] text-emerald-300">
+                    {primaryCloudflare?.status === 'connected'
+                      ? `${primaryCloudflare.workers.length} Workers · ${primaryCloudflare.pages.length} Pages · ${primaryCloudflare.databases.length} D1`
+                      : 'Server-side API token not connected'}
+                  </div>
                 </div>
                 <div className="mt-2 border border-amber-300/20 bg-amber-300/[.04] p-3">
                   <div className="text-[10px] text-white/35">AUTOBOT ACCOUNT</div>
                   <div className="mt-1 text-[11px] font-medium">a5dceea6 · Separate account</div>
                   <div className="mt-2 flex items-center gap-1.5 text-[9px] text-amber-200">
-                    <CircleAlert size={11} /> Access via primary link unverified
+                    <CircleAlert size={11} />
+                    {autobotCloudflare?.status === 'connected'
+                      ? `${autobotCloudflare.workers.length} Workers · ${autobotCloudflare.pages.length} Pages · ${autobotCloudflare.databases.length} D1`
+                      : 'Shared API token access not verified'}
                   </div>
                 </div>
                 <div className="mt-4 flex items-center justify-between border-t border-white/[.08] pt-3">
                   <span className="text-[10px] text-white/40">Shared API token</span>
-                  <span className="text-[9px] text-amber-200">Not configured</span>
+                  <span className="text-[9px] text-amber-200">
+                    {liveData?.cloudflare.status === 'connected'
+                      ? 'Connected'
+                      : liveData?.cloudflare.status === 'partial'
+                        ? 'Partial access'
+                        : 'Not configured'}
+                  </span>
                 </div>
                 <p className="mt-2 text-[9px] leading-4 text-white/30">
                   Token value is never displayed in the UI. Store it only in the server-side secret manager.
@@ -504,9 +592,13 @@ export default function EcosystemDashboardPage() {
                 <div className="flex items-center gap-2 text-[10px] text-white/45">
                   <Database size={13} /> DATABASES
                 </div>
-                <div className="mt-3 text-lg font-semibold">2 D1 resources</div>
+                <div className="mt-3 text-lg font-semibold">
+                  {liveData?.cloudflare.accounts.reduce((total, account) => total + account.databases.length, 0) ?? '—'} D1 resources
+                </div>
                 <p className="mt-1 text-[10px] leading-4 text-white/30">
-                  OPECLAX Preview DB and AutoBot Preview DB are recorded. No migrations executed.
+                  {liveData?.cloudflare.status === 'connected'
+                    ? 'Live inventory only. No database writes or migrations are available.'
+                    : 'Waiting for one shared server-side Cloudflare token with read access to both accounts.'}
                 </p>
               </div>
               <div className="border border-white/[.09] bg-[#0c0e13] p-4">
@@ -531,7 +623,7 @@ export default function EcosystemDashboardPage() {
 
             <footer className="mt-8 flex flex-col gap-2 border-t border-white/[.08] pt-4 text-[9px] text-white/25 sm:flex-row sm:items-center sm:justify-between">
               <span>VELCLAW ECOSYSTEM CONTROL PLANE · INTERNAL ADMIN</span>
-              <span>Snapshot data · Not a live telemetry feed</span>
+              <span>{liveData ? 'Live read-only telemetry' : 'Last-known snapshot · Live connection pending'}</span>
             </footer>
           </div>
         </section>
