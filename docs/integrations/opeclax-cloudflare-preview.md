@@ -23,7 +23,13 @@ Use VELCLAW as the control plane for repository inventory, build orchestration, 
 - `lib/hosting/index.ts` has no Cloudflare adapter.
 - `POST /api/deployments` is session-protected and validates GitHub URL, branch, project name, commit SHA, environment variable names/values, and custom domain before delegating to the selected adapter.
 - A previous branch named `feat/cloudflare-unified-pages-preview` is stale/diverged from main (11 commits ahead, 32 behind) and contains only a static Pages scaffold. It is not a safe implementation base.
-- Root `AGENTS.md` contains instructions describing a Vercel CLI monorepo rather than the actual VELCLAW application. Treat package.json and source code as authoritative for this integration; correct the instruction file only in a separately reviewed change.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c75878294d476d3030b2a62312dae844f69239378b567d9e68ee9dcc5c5b45d6 -->
+
+- VELCLAW’s root `AGENTS.md` provides guidance for VELCLAW agents, including security, architecture and testing. Its security rules still apply to this integration. Use VELCLAW’s `package.json` and source code as the authoritative sources for stack versions and scripts. Any edits to `AGENTS.md` require a separately reviewed change.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## OPECLAX.AI findings
 
@@ -34,7 +40,13 @@ Use VELCLAW as the control plane for repository inventory, build orchestration, 
 - `wrangler.jsonc` references an existing Preview D1 binding and a separate preview override. Do not run migrations or point a new deployment at a production database.
 - Existing `opeclax`, `opeclax-preview`, and PR-preview Workers are present in the connected Cloudflare account. Their scripts/bindings are existing resources and must not be overwritten.
 - The CI workflow runs npm install, Prisma validation, lint, TypeScript, tests, Next build and OpenNext build. Several steps use `continue-on-error`; the final checklist is the actual gate.
-- Root `AGENTS.md` is incongruent: it describes the Vercel CLI monorepo. Do not rely on it for OPECLAX stack instructions.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f0dc01fa44e00eaa878e4a4b1c5304b592472571c35a6d36e89b0f09e05a898d -->
+
+- VELCLAW’s root `AGENTS.md` provides agent guidance, including security, architecture and testing; its security rules still apply to this integration. Use OPECLAX.AI’s `package.json` and source code as the authoritative sources for its stack versions and scripts.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Cloudflare account and resource evidence
 
