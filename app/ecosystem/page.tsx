@@ -256,6 +256,8 @@ export default function EcosystemDashboardPage() {
 
   const primaryCloudflare = liveData?.cloudflare.accounts.find((account) => account.label === 'Primary')
   const autobotCloudflare = liveData?.cloudflare.accounts.find((account) => account.label === 'AutoBot')
+  const liveCiFailures = displayProjects.filter((project) => project.ci === 'failing').length
+  const livePreviewBlockers = liveData?.cloudflare.status === 'connected' ? 2 : 3
 
   const filtered = useMemo(
     () =>
@@ -406,18 +408,23 @@ export default function EcosystemDashboardPage() {
             </div>
 
             <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Metric label="REGISTERED PROJECTS" value="05" detail="VELCLAW ecosystem" icon={Boxes} />
+              <Metric
+                label="REGISTERED PROJECTS"
+                value={displayProjects.length.toString().padStart(2, '0')}
+                detail="VELCLAW ecosystem"
+                icon={Boxes}
+              />
               <Metric
                 label="CI FAILURES"
-                value="01"
-                detail="OPECLAX · latest inspected run"
+                value={liveData ? liveCiFailures.toString().padStart(2, '0') : '—'}
+                detail={liveData ? 'Live GitHub Actions status' : 'Waiting for GitHub session'}
                 icon={CircleAlert}
                 tone="text-rose-300"
               />
               <Metric
                 label="PREVIEW BLOCKERS"
-                value="03"
-                detail="Build, account access, verification"
+                value={liveData ? livePreviewBlockers.toString().padStart(2, '0') : '—'}
+                detail="Cloudflare token, Worker Preview, iPhone verification"
                 icon={Cloud}
                 tone="text-amber-200"
               />
