@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import {
-  Activity, ArrowDownRight, ArrowUpRight, Boxes, CheckCircle2, ChevronDown,
+  Activity, Boxes, CheckCircle2,
   CircleAlert, Cloud, Code2, Database, ExternalLink, GitBranch, Github,
   Globe2, LayoutDashboard, LockKeyhole, Menu, MoreHorizontal, Search,
   Server, ShieldCheck, TerminalSquare, X,
