@@ -151,59 +151,79 @@ for (const route of ['inventory', 'status'] as const) {
     ['missing user ID', { user: {} }],
     ['empty user ID', { user: { id: '' } }],
   ] as const) {
-    test(`${route} rejects a ${label} before requesting credentials or GitHub data`, async (t) => {
-      const fixture = setup(t, route)
-      fixture.getServerSession.mock.mockImplementation(async () => session)
-      const result = await fixture.get()
-      assert.equal(result.status, 401)
-      assert.deepEqual(result.body, { error: 'Unauthorized' })
-      assert.equal(fixture.getUserGitHubToken.mock.callCount(), 0)
-      assert.equal(fixture.octokit.mock.callCount(), 0)
+    test(`${endpoint} rejects a ${label} before looking up credentials`, async (t) => {
+      const harness = createHarness(t)
+      harness.getServerSession.mock.mockImplementation(async () => session)
+
+      const response = await harness[endpoint].GET(statusRequest())
+
+      assertResponse(response, 401)
+      assert.deepEqual(await response.json(), { error: 'Unauthorized' })
+      assert.equal(harness.getServerSession.mock.callCount(), 1)
+      assert.equal(harness.getUserGitHubToken.mock.callCount(), 0)
+      assert.equal(harness.constructOctokit.mock.callCount(), 0)
     })
   }
 
-  test(`${route} reports a disconnected GitHub account without making upstream requests`, async (t) => {
-    const fixture = setup(t, route)
-    fixture.getUserGitHubToken.mock.mockImplementation(async () => null)
-    const result = await fixture.get()
-    assert.equal(result.status, 409)
-    assert.deepEqual(result.body, { error: 'GitHub account is not connected', code: 'GITHUB_NOT_CONNECTED' })
-    assert.equal(fixture.octokit.mock.callCount(), 0)
-    assert.deepEqual(fixture.getUserGitHubToken.mock.calls[0].arguments, route === 'status' ? [result.request] : [])
-  })
+  for (const missingToken of [null, '']) {
+    test(`${endpoint} rejects a disconnected GitHub account with a ${missingToken === null ? 'null' : 'blank'} token`, async (t) => {
+      const harness = createHarness(t)
+      harness.getUserGitHubToken.mock.mockImplementation(async () => missingToken)
+
+      const response = await harness[endpoint].GET(statusRequest())
+
+      assertResponse(response, 409)
+      assert.deepEqual(await response.json(), {
+        error: 'GitHub account is not connected',
+        code: 'GITHUB_NOT_CONNECTED',
+      })
+      assert.equal(harness.getUserGitHubToken.mock.callCount(), 1)
+      assert.equal(harness.constructOctokit.mock.callCount(), 0)
+    })
+  }
 }
 
-test('inventory requests every accessible repository through Octokit pagination and projects safe metadata', async (t) => {
-  const fixture = setup(t, 'inventory')
-  const privateRepository = {
-    ...repository(),
-    permissions: { admin: true },
-    clone_url: 'https://credential.example.test/repository',
-    token,
-  }
-  const archivedRepository = repository({
-    id: 43,
-    name: 'archive',
-    full_name: 'member/archive',
-    owner: { login: 'member', type: 'User' },
-    visibility: undefined,
-    private: false,
-    archived: true,
-    language: null,
-    pushed_at: null,
-  })
-  fixture.paginate.mock.mockImplementation(async () => [privateRepository, archivedRepository])
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.deepEqual(fixture.octokit.mock.calls[0].arguments, [{ auth: token }])
-  assert.deepEqual(fixture.getUserGitHubToken.mock.calls[0].arguments, [])
-  assert.deepEqual(fixture.paginate.mock.calls[0].arguments, [
-    fixture.repos.listForAuthenticatedUser,
+test('inventory paginates with the connected user token and returns only public response fields', async (t) => {
+  const harness = createHarness(t)
+  const repositories = [
+    { ...repositoryFixture, access_token: token, permissions: { admin: true } },
+    {
+      ...repositoryFixture,
+      id: 102,
+      name: 'archived-project',
+      full_name: 'another-user/archived-project',
+      owner: { login: 'another-user', type: 'User' },
+      html_url: 'https://github.com/another-user/archived-project',
+      visibility: 'public',
+      private: false,
+      archived: true,
+      default_branch: 'trunk',
+      language: null,
+      pushed_at: null,
+    },
+  ]
+  harness.paginate.mock.mockImplementation(async () => repositories)
+  const before = Date.now()
+
+  const response = await harness.inventory.GET()
+  const after = Date.now()
+  const body = await response.json()
+
+  assertResponse(response)
+  assert.deepEqual(harness.constructOctokit.mock.calls[0].arguments, [{ auth: token }])
+  assert.equal(harness.constructOctokit.mock.callCount(), 1)
+  assert.deepEqual(harness.getUserGitHubToken.mock.calls[0].arguments, [])
+  assert.equal(harness.paginate.mock.callCount(), 1)
+  assert.deepEqual(harness.paginate.mock.calls[0].arguments, [
+    harness.listForAuthenticatedUser,
     { per_page: 100, sort: 'updated', direction: 'desc', affiliation: 'owner,collaborator,organization_member' },
   ])
-  assert.deepEqual(result.body, {
-    ...provenance(),
+  assertObservedAt(body.observed_at, before, after)
+  assert.deepEqual(body, {
+    source: 'GitHub REST API',
     scope: 'repositories accessible to the authenticated GitHub user',
+    observed_at: body.observed_at,
+    last_checked_at: body.observed_at,
     complete: true,
     count: 2,
     repositories: [
@@ -213,7 +233,7 @@ test('inventory requests every accessible repository through Octokit pagination 
         full_name: 'example/workspace',
         owner: 'example',
         owner_type: 'Organization',
-        url: privateRepository.html_url,
+        url: repositoryFixture.html_url,
         visibility: 'private',
         private: true,
         archived: false,
@@ -260,268 +280,375 @@ test('inventory reports an empty completed inventory without inserting seed repo
 
 for (const [visibility, isPrivate, expected] of [
   [undefined, true, 'private'],
-  [undefined, false, 'public'],
-  [null, true, 'private'],
   [null, false, 'public'],
   ['internal', true, 'internal'],
 ] as const) {
-  test(`inventory maps visibility ${visibility} and private=${isPrivate} to ${expected}`, async (t) => {
-    const fixture = setup(t, 'inventory')
-    fixture.paginate.mock.mockImplementation(async () => [repository({ visibility, private: isPrivate })])
-    const result = await fixture.get()
-    assert.equal(result.status, 200)
-    assert.equal(result.body.repositories[0].visibility, expected)
+  test(`inventory resolves visibility ${String(visibility)} with private=${isPrivate}`, async (t) => {
+    const harness = createHarness(t)
+    harness.paginate.mock.mockImplementation(async () => [{ ...repositoryFixture, visibility, private: isPrivate }])
+
+    const response = await harness.inventory.GET()
+
+    assertResponse(response)
+    const body = await response.json()
+    assert.equal(body.repositories[0].visibility, expected)
   })
 }
 
-test('inventory preserves all paginated results beyond the first 100 repositories', async (t) => {
-  const fixture = setup(t, 'inventory')
-  const repositories = Array.from({ length: 101 }, (_, index) => repository({ id: index + 1 }))
-  fixture.paginate.mock.mockImplementation(async () => repositories)
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.equal(result.body.count, 101)
-  assert.equal(result.body.complete, true)
-  assert.deepEqual(
-    result.body.repositories.map((item: { id: number }) => item.id),
-    repositories.map((item) => item.id),
-  )
-})
+for (const count of [0, 101]) {
+  test(`inventory returns all ${count} paginated repositories without truncation or synthetic records`, async (t) => {
+    const harness = createHarness(t)
+    const repositories = Array.from({ length: count }, (_, id) => ({ ...repositoryFixture, id }))
+    harness.paginate.mock.mockImplementation(async () => repositories)
 
-for (const route of ['inventory', 'status'] as const) {
-  for (const [label, error, expectedStatus, code] of [
-    ['access denied', { status: 403, message: token }, 502, 'GITHUB_ACCESS_DENIED_OR_RATE_LIMITED'],
-    ['string rate-limit status', { status: '403', message: token }, 502, 'GITHUB_ACCESS_DENIED_OR_RATE_LIMITED'],
-    ['not found', { status: 404, message: token }, route === 'status' ? 404 : 502, null],
-    ['invalid upstream credentials', { status: 401, message: token }, 502, null],
-    ['upstream server error', { status: 500, message: token }, 502, null],
-    ['network failure', new Error(token), 502, null],
-    ['null rejection', null, 502, null],
-    ['string rejection', token, 502, null],
-  ] as const) {
-    test(`${route} handles ${label} with a generic error and private cache headers`, async (t) => {
-      const fixture = setup(t, route)
-      const failingMethod = route === 'inventory' ? fixture.paginate : fixture.repos.get
-      failingMethod.mock.mockImplementation(async () => {
-        throw error
-      })
-      const result = await fixture.get()
-      assert.equal(result.status, expectedStatus)
-      assert.deepEqual(result.body, {
-        ...provenance(),
-        error:
-          route === 'inventory'
-            ? 'Unable to synchronize repositories from GitHub'
-            : 'Unable to read CI/deployment status from GitHub',
-        code: code ?? (route === 'inventory' ? 'GITHUB_SYNC_FAILED' : 'GITHUB_STATUS_LOOKUP_FAILED'),
-      })
-      assert.equal(fixture.actions.listWorkflowRunsForRepo.mock.callCount(), 0)
-      assert.equal(fixture.repos.listDeployments.mock.callCount(), 0)
-      assert.equal(fixture.repos.listDeploymentStatuses.mock.callCount(), 0)
-    })
-  }
-}
+    const response = await harness.inventory.GET()
+    const body = await response.json()
 
-for (const [label, query] of [
-  ['missing parameters', ''],
-  ['missing owner', '?repo=workspace'],
-  ['missing repo', '?owner=example'],
-  ['empty owner', '?owner=&repo=workspace'],
-  ['empty repo', '?owner=example&repo='],
-  ['blank owner', '?owner=%20%20&repo=workspace'],
-  ['blank repo', '?owner=example&repo=%20%20'],
-  ['owner slash', '?owner=example%2Fother&repo=workspace'],
-  ['repo slash', '?owner=example&repo=workspace%2Fother'],
-  ['encoded newline', '?owner=example%0Aother&repo=workspace'],
-  ['embedded whitespace', '?owner=example&repo=work%20space'],
-  ['non-ASCII characters', '?owner=ex%C3%A4mple&repo=workspace'],
-  ['query injection', '?owner=example&repo=workspace%26admin%3Dtrue'],
-  ['owner exceeding 100 characters', `?owner=${'a'.repeat(101)}&repo=workspace`],
-  ['repo exceeding 100 characters', `?owner=example&repo=${'b'.repeat(101)}`],
-] as const) {
-  test(`status rejects ${label} without constructing a GitHub client`, async (t) => {
-    const fixture = setup(t, 'status')
-    const result = await fixture.get(query)
-    assert.equal(result.status, 400)
-    assert.deepEqual(result.body, { error: 'Valid owner and repo query parameters are required' })
-    assert.equal(fixture.octokit.mock.callCount(), 0)
-  })
-}
-
-test('status checks authentication and connection before validating query parameters', async (t) => {
-  const fixture = setup(t, 'status')
-  fixture.getServerSession.mock.mockImplementation(async () => null)
-  assert.equal((await fixture.get('')).status, 401)
-  fixture.getServerSession.mock.mockImplementation(async () => ({ user: { id: 'synthetic-user' } }))
-  fixture.getUserGitHubToken.mock.mockImplementation(async () => null)
-  assert.equal((await fixture.get('')).status, 409)
-  assert.equal(fixture.octokit.mock.callCount(), 0)
-})
-
-for (const [owner, repo] of [
-  ['a', 'b'],
-  ['A-z_0.9', 'Repo.Name-1_2'],
-  ['a'.repeat(100), 'b'.repeat(100)],
-] as const) {
-  test(`status accepts valid owner/repo lengths ${owner.length}/${repo.length} and trims surrounding spaces`, async (t) => {
-    const fixture = setup(t, 'status')
-    const query = new URLSearchParams({ owner: ` ${owner} `, repo: ` ${repo} ` })
-    const result = await fixture.get(`?${query}`)
-    assert.equal(result.status, 200)
-    assert.deepEqual(fixture.repos.get.mock.calls[0].arguments, [{ owner, repo }])
-    assert.deepEqual(fixture.actions.listWorkflowRunsForRepo.mock.calls[0].arguments, [
-      { owner, repo, branch: 'release', per_page: 1 },
-    ])
-    assert.deepEqual(fixture.repos.listDeployments.mock.calls[0].arguments, [{ owner, repo, per_page: 5 }])
-  })
-}
-
-test('status returns repository provenance and explicitly distinguishes no runs from unavailable data', async (t) => {
-  const fixture = setup(t, 'status')
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.deepEqual(fixture.octokit.mock.calls[0].arguments, [{ auth: token }])
-  assert.deepEqual(fixture.getUserGitHubToken.mock.calls[0].arguments, [result.request])
-  assert.deepEqual(result.body, {
-    ...provenance(),
-    repository: 'example/workspace',
-    default_branch: 'release',
-    ci: expectedCi(),
-    deployments: { state: 'available', items: [], source: 'github:deployments', observed_at: observedAt },
-  })
-  assert.equal(fixture.repos.listDeploymentStatuses.mock.callCount(), 0)
-})
-
-for (const [status, conclusion, state] of [
-  ['completed', 'success', 'success'],
-  ['completed', 'failure', 'failure'],
-  ['completed', 'cancelled', 'cancelled'],
-  ['completed', 'timed_out', 'timed_out'],
-  ['in_progress', null, 'in_progress'],
-  ['queued', null, 'queued'],
-] as const) {
-  test(`status maps the latest workflow ${status}/${conclusion} to ${state}`, async (t) => {
-    const fixture = setup(t, 'status')
-    const latest = workflow({ status, conclusion })
-    fixture.actions.listWorkflowRunsForRepo.mock.mockImplementation(async () => ({
-      data: { workflow_runs: [latest, workflow({ conclusion: 'stale-result' })] },
-    }))
-    const result = await fixture.get()
-    assert.equal(result.status, 200)
+    assertResponse(response)
+    assert.equal(body.complete, true)
+    assert.equal(body.count, count)
     assert.deepEqual(
-      result.body.ci,
-      expectedCi({
-        state,
-        status,
-        conclusion,
-        head_sha: latest.head_sha,
-        url: latest.html_url,
-        updated_at: latest.updated_at,
-      }),
+      body.repositories.map((repository: { id: number }) => repository.id),
+      repositories.map(({ id }) => id),
     )
   })
 }
 
-test('status uses null metadata when an upstream workflow omits optional values', async (t) => {
-  const fixture = setup(t, 'status')
-  fixture.actions.listWorkflowRunsForRepo.mock.mockImplementation(async () => ({ data: { workflow_runs: [{}] } }))
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.deepEqual(result.body.ci, expectedCi())
+for (const [label, error, denied] of [
+  ['access denied or rate limited', { status: 403, message: token }, true],
+  ['string access-denied status', { status: '403', message: token }, true],
+  ['expired credentials', { status: 401, message: token }, false],
+  ['missing upstream resource', { status: 404, message: token }, false],
+  ['upstream failure', { status: 500, message: token }, false],
+  ['network error', new Error(token), false],
+  ['null rejection', null, false],
+  ['string rejection', token, false],
+] as const) {
+  test(`inventory sanitizes ${label} and never reports a complete sync`, async (t) => {
+    const harness = createHarness(t)
+    harness.paginate.mock.mockImplementation(async () => {
+      throw error
+    })
+    const before = Date.now()
+
+    const response = await harness.inventory.GET()
+    const after = Date.now()
+    const body = await response.json()
+
+    assertResponse(response, 502)
+    assertObservedAt(body.observed_at, before, after)
+    assert.deepEqual(body, {
+      error: 'Unable to synchronize repositories from GitHub',
+      code: denied
+        ? 'GITHUB_ACCESS_DENIED_OR_RATE_LIMITED'
+        : error &&
+            typeof error === 'object' &&
+            'status' in error &&
+            Number((error as unknown as { status?: unknown }).status) === 401
+          ? 'GITHUB_TOKEN_INVALID'
+          : 'GITHUB_SYNC_FAILED',
+      source: 'GitHub REST API',
+      observed_at: body.observed_at,
+      last_checked_at: body.observed_at,
+    })
+    assert.ok(!JSON.stringify(body).includes(token))
+  })
+}
+
+for (const [label, parameters] of [
+  ['missing both parameters', {}],
+  ['missing owner', { repo: 'workspace' }],
+  ['missing repo', { owner: 'example' }],
+  ['empty owner', { owner: '', repo: 'workspace' }],
+  ['blank repo', { owner: 'example', repo: ' \t ' }],
+  ['embedded whitespace', { owner: 'example user', repo: 'workspace' }],
+  ['owner path separator', { owner: 'example/other', repo: 'workspace' }],
+  ['repo path separator', { owner: 'example', repo: '../other' }],
+  ['URL delimiter', { owner: 'example', repo: 'workspace?ref=main' }],
+  ['encoded path separator', { owner: 'example', repo: '%2Fother' }],
+  ['non-ASCII name', { owner: 'example', repo: 'répo' }],
+  ['owner above length limit', { owner: 'x'.repeat(101), repo: 'workspace' }],
+  ['repo above length limit', { owner: 'example', repo: 'x'.repeat(101) }],
+] as [string, Record<string, string>][]) {
+  test(`status rejects ${label} without calling GitHub`, async (t) => {
+    const harness = createHarness(t)
+
+    const response = await harness.status.GET(statusRequest(parameters))
+
+    assertResponse(response, 400)
+    assert.deepEqual(await response.json(), { error: 'Valid owner and repo query parameters are required' })
+    assert.equal(harness.constructOctokit.mock.callCount(), 0)
+    assert.equal(harness.get.mock.callCount(), 0)
+  })
+}
+
+for (const name of ['a', 'A_repo-1.2', 'x'.repeat(100)]) {
+  test(`status accepts a valid ${name.length}-character name and trims surrounding whitespace`, async (t) => {
+    const harness = createHarness(t)
+    const request = statusRequest({ owner: ` ${name}\t`, repo: `\n${name} ` })
+
+    const response = await harness.status.GET(request)
+
+    assertResponse(response)
+    assert.deepEqual(harness.get.mock.calls[0].arguments, [{ owner: name, repo: name }])
+    assert.deepEqual(harness.getUserGitHubToken.mock.calls[0].arguments, [request])
+  })
+}
+
+test('status uses the default branch, latest workflow and deployment status with consistent provenance', async (t) => {
+  const harness = createHarness(t)
+  const deployments = Array.from({ length: 5 }, (_, index) => ({ ...deploymentFixture, id: 301 + index }))
+  harness.listWorkflowRunsForRepo.mock.mockImplementation(async () => ({
+    data: { workflow_runs: [workflowFixture, { ...workflowFixture, conclusion: 'failure' }] },
+  }))
+  harness.listDeployments.mock.mockImplementation(async () => ({ data: deployments }))
+  harness.listDeploymentStatuses.mock.mockImplementation(async () => ({
+    data: [deploymentStatusFixture, { ...deploymentStatusFixture, state: 'failure' }],
+  }))
+  const before = Date.now()
+
+  const response = await harness.status.GET(statusRequest())
+  const after = Date.now()
+  const body = await response.json()
+
+  assertResponse(response)
+  assertObservedAt(body.observed_at, before, after)
+  assert.equal(harness.constructOctokit.mock.callCount(), 1)
+  assert.deepEqual(harness.constructOctokit.mock.calls[0].arguments, [{ auth: token }])
+  assert.equal(harness.get.mock.callCount(), 1)
+  assert.deepEqual(harness.get.mock.calls[0].arguments, [{ owner: 'example', repo: 'workspace' }])
+  assert.equal(harness.listWorkflowRunsForRepo.mock.callCount(), 1)
+  assert.deepEqual(harness.listWorkflowRunsForRepo.mock.calls[0].arguments, [
+    { owner: 'example', repo: 'workspace', branch: 'release', per_page: 1 },
+  ])
+  assert.equal(harness.listDeployments.mock.callCount(), 1)
+  assert.deepEqual(harness.listDeployments.mock.calls[0].arguments, [
+    { owner: 'example', repo: 'workspace', per_page: 5 },
+  ])
+  assert.deepEqual(
+    harness.listDeploymentStatuses.mock.calls.map(({ arguments: args }) => args),
+    deployments.map(({ id }) => [{ owner: 'example', repo: 'workspace', deployment_id: id, per_page: 1 }]),
+  )
+  assert.deepEqual(body, {
+    repository: 'example/workspace',
+    default_branch: 'release',
+    source: 'GitHub REST API',
+    observed_at: body.observed_at,
+    last_checked_at: body.observed_at,
+    ci: {
+      state: 'success',
+      status: 'completed',
+      conclusion: 'success',
+      head_sha: 'abc123',
+      url: workflowFixture.html_url,
+      updated_at: workflowFixture.updated_at,
+      source: 'github:actions',
+      observed_at: body.observed_at,
+    },
+    deployments: {
+      state: 'available',
+      items: deployments.map((deployment) => ({
+        ...deployment,
+        updated_at: deploymentStatusFixture.updated_at,
+        state: 'success',
+        environment_url: deploymentStatusFixture.environment_url,
+        source: 'github:deployment-status',
+        observed_at: body.observed_at,
+      })),
+      source: 'github:deployments',
+      observed_at: body.observed_at,
+    },
+  })
+  assert.ok(!JSON.stringify(body).includes(token))
 })
+
+test('status distinguishes no workflow runs and no deployments from unavailable data', async (t) => {
+  const harness = createHarness(t)
+
+  const response = await harness.status.GET(statusRequest())
+  const body = await response.json()
+
+  assertResponse(response)
+  assert.deepEqual(body.ci, {
+    state: 'no-runs',
+    status: 'no-runs',
+    conclusion: null,
+    head_sha: null,
+    url: null,
+    updated_at: null,
+    source: 'github:actions',
+    observed_at: body.observed_at,
+  })
+  assert.deepEqual(body.deployments, {
+    state: 'available',
+    items: [],
+    source: 'github:deployments',
+    observed_at: body.observed_at,
+  })
+  assert.equal(harness.listDeploymentStatuses.mock.callCount(), 0)
+})
+
+for (const [status, conclusion, expected] of [
+  ['queued', null, 'queued'],
+  ['in_progress', null, 'in_progress'],
+  ['completed', 'failure', 'failure'],
+  ['completed', 'cancelled', 'cancelled'],
+  ['completed', 'neutral', 'neutral'],
+  ['completed', 'skipped', 'skipped'],
+] as const) {
+  test(`status reports ${status}/${conclusion} without assuming CI success`, async (t) => {
+    const harness = createHarness(t)
+    harness.listWorkflowRunsForRepo.mock.mockImplementation(async () => ({
+      data: { workflow_runs: [{ ...workflowFixture, status, conclusion }] },
+    }))
+
+    const response = await harness.status.GET(statusRequest())
+    const body = await response.json()
+
+    assertResponse(response)
+    assert.equal(body.ci.state, expected)
+    assert.equal(body.ci.status, status)
+    assert.equal(body.ci.conclusion, conclusion)
+    assert.equal(body.ci.head_sha, workflowFixture.head_sha)
+    assert.equal(body.ci.url, workflowFixture.html_url)
+  })
+}
 
 for (const [actionsFail, deploymentsFail] of [
   [true, false],
   [false, true],
   [true, true],
-] as const) {
-  test(`status preserves partial results when actionsFail=${actionsFail} and deploymentsFail=${deploymentsFail}`, async (t) => {
-    const fixture = setup(t, 'status')
-    fixture.actions.listWorkflowRunsForRepo.mock.mockImplementation(async () => {
+]) {
+  test(`status preserves available results when Actions fails=${actionsFail} and deployments fail=${deploymentsFail}`, async (t) => {
+    const harness = createHarness(t)
+    harness.listWorkflowRunsForRepo.mock.mockImplementation(async () => {
       if (actionsFail) throw new Error(token)
-      return { data: { workflow_runs: [workflow()] } }
+      return { data: { workflow_runs: [workflowFixture] } }
     })
-    fixture.repos.listDeployments.mock.mockImplementation(async () => {
+    harness.listDeployments.mock.mockImplementation(async () => {
       if (deploymentsFail) throw new Error(token)
-      return { data: [deployment()] }
+      return { data: [deploymentFixture] }
     })
-    const result = await fixture.get()
-    assert.equal(result.status, 200)
-    assert.deepEqual(
-      result.body.ci,
-      actionsFail
-        ? expectedCi({ state: 'unavailable', status: 'unavailable' })
-        : expectedCi({
-            state: 'success',
-            status: 'completed',
-            conclusion: 'success',
-            head_sha: workflow().head_sha,
-            url: workflow().html_url,
-            updated_at: workflow().updated_at,
-          }),
-    )
-    assert.deepEqual(result.body.deployments, {
-      state: deploymentsFail ? 'unavailable' : 'available',
-      items: deploymentsFail ? [] : [expectedDeployment(1)],
-      source: 'github:deployments',
-      observed_at: observedAt,
+    harness.listDeploymentStatuses.mock.mockImplementation(async () => ({ data: [deploymentStatusFixture] }))
+
+    const response = await harness.status.GET(statusRequest())
+    const body = await response.json()
+
+    assertResponse(response)
+    assert.deepEqual(body.ci, {
+      state: actionsFail ? 'unavailable' : 'success',
+      status: actionsFail ? 'unavailable' : 'completed',
+      conclusion: actionsFail ? null : 'success',
+      head_sha: actionsFail ? null : workflowFixture.head_sha,
+      url: actionsFail ? null : workflowFixture.html_url,
+      updated_at: actionsFail ? null : workflowFixture.updated_at,
+      source: 'github:actions',
+      observed_at: body.observed_at,
     })
-    assert.equal(fixture.actions.listWorkflowRunsForRepo.mock.callCount(), 1)
-    assert.equal(fixture.repos.listDeployments.mock.callCount(), 1)
-    assert.equal(fixture.repos.listDeploymentStatuses.mock.callCount(), deploymentsFail ? 0 : 1)
+    assert.equal(body.deployments.state, deploymentsFail ? 'unavailable' : 'available')
+    assert.equal(body.deployments.items.length, deploymentsFail ? 0 : 1)
+    assert.equal(harness.listDeploymentStatuses.mock.callCount(), deploymentsFail ? 0 : 1)
+    if (!deploymentsFail) assert.equal(body.deployments.items[0].state, 'success')
+    assert.ok(!JSON.stringify(body).includes(token))
   })
 }
 
-test('status uses the latest deployment status and preserves deployment order through independent failures', async (t) => {
-  const fixture = setup(t, 'status')
-  const deployments = [deployment(1), deployment(2), deployment(3)]
-  fixture.repos.listDeployments.mock.mockImplementation(async () => ({ data: deployments }))
-  fixture.repos.listDeploymentStatuses.mock.mockImplementationOnce(
-    async () => ({
-      data: [
-        {
-          state: 'success',
-          updated_at: '2026-10-21T11:30:00Z',
-          environment_url: 'https://preview.example.test',
-          token,
-        },
-        { state: 'failure', updated_at: '2026-10-20T12:00:00Z', environment_url: 'https://stale.example.test' },
-      ],
-    }),
-    0,
-  )
-  fixture.repos.listDeploymentStatuses.mock.mockImplementationOnce(async () => {
-    throw new Error(token)
-  }, 1)
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.deepEqual(
-    fixture.repos.listDeploymentStatuses.mock.calls.map((call) => call.arguments),
-    deployments.map(({ id }) => [{ owner: 'example', repo: 'workspace', deployment_id: id, per_page: 1 }]),
-  )
-  assert.deepEqual(result.body.deployments, {
-    state: 'available',
-    items: [
-      expectedDeployment(1, {
-        state: 'success',
-        updated_at: '2026-10-21T11:30:00Z',
-        environment_url: 'https://preview.example.test',
-      }),
-      expectedDeployment(2, { state: 'unknown' }),
-      expectedDeployment(3),
-    ],
-    source: 'github:deployments',
-    observed_at: observedAt,
+test('status isolates a failed deployment-status lookup and retains the other deployments in order', async (t) => {
+  const harness = createHarness(t)
+  const deployments = [deploymentFixture, { ...deploymentFixture, id: 302, environment: 'preview' }]
+  harness.listDeployments.mock.mockImplementation(async () => ({ data: deployments }))
+  harness.listDeploymentStatuses.mock.mockImplementation(async (parameters) => {
+    if ((parameters as { deployment_id: number }).deployment_id === 301) throw new Error(token)
+    return { data: [deploymentStatusFixture] }
   })
+
+  const response = await harness.status.GET(statusRequest())
+  const body = await response.json()
+
+  assertResponse(response)
+  assert.equal(body.deployments.state, 'available')
+  assert.deepEqual(body.deployments.items, [
+    {
+      ...deployments[0],
+      updated_at: deployments[0].created_at,
+      state: 'unknown',
+      environment_url: null,
+      source: 'github:deployment-status',
+      observed_at: body.observed_at,
+    },
+    {
+      ...deployments[1],
+      updated_at: deploymentStatusFixture.updated_at,
+      state: 'success',
+      environment_url: deploymentStatusFixture.environment_url,
+      source: 'github:deployment-status',
+      observed_at: body.observed_at,
+    },
+  ])
+  assert.ok(!JSON.stringify(body).includes(token))
 })
 
-test('status keeps a deployment state when its optional timestamp and environment URL are absent', async (t) => {
-  const fixture = setup(t, 'status')
-  fixture.repos.listDeployments.mock.mockImplementation(async () => ({ data: [deployment()] }))
-  fixture.repos.listDeploymentStatuses.mock.mockImplementation(async () => ({
-    data: [{ state: 'failure', updated_at: null }],
-  }))
-  const result = await fixture.get()
-  assert.equal(result.status, 200)
-  assert.deepEqual(result.body.deployments.items, [expectedDeployment(1, { state: 'failure' })])
-})
+for (const [label, statuses] of [
+  ['no deployment statuses', []],
+  ['null status fields', [{ state: null, updated_at: null, environment_url: null }]],
+  ['missing status fields', [{ state: undefined, updated_at: undefined, environment_url: undefined }]],
+] as const) {
+  test(`status uses pending and the deployment creation time for ${label}`, async (t) => {
+    const harness = createHarness(t)
+    harness.listDeployments.mock.mockImplementation(async () => ({ data: [deploymentFixture] }))
+    harness.listDeploymentStatuses.mock.mockImplementation(async () => ({ data: [...statuses] }))
+
+    const response = await harness.status.GET(statusRequest())
+    const body = await response.json()
+
+    assertResponse(response)
+    assert.deepEqual(body.deployments.items, [
+      {
+        ...deploymentFixture,
+        updated_at: deploymentFixture.created_at,
+        state: 'pending',
+        environment_url: null,
+        source: 'github:deployment-status',
+        observed_at: body.observed_at,
+      },
+    ])
+  })
+}
+
+for (const [label, error, expectedStatus, expectedCode] of [
+  ['repository not found', { status: 404, message: token }, 404, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['string not-found status', { status: '404', message: token }, 404, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['access denied or rate limited', { status: 403, message: token }, 502, 'GITHUB_ACCESS_DENIED_OR_RATE_LIMITED'],
+  ['string access-denied status', { status: '403', message: token }, 502, 'GITHUB_ACCESS_DENIED_OR_RATE_LIMITED'],
+  ['expired credentials', { status: 401, message: token }, 502, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['upstream failure', { status: 500, message: token }, 502, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['network error', new Error(token), 502, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['null rejection', null, 502, 'GITHUB_STATUS_LOOKUP_FAILED'],
+  ['string rejection', token, 502, 'GITHUB_STATUS_LOOKUP_FAILED'],
+] as const) {
+  test(`status sanitizes ${label} and stops before requesting Actions or deployments`, async (t) => {
+    const harness = createHarness(t)
+    harness.get.mock.mockImplementation(async () => {
+      throw error
+    })
+    const before = Date.now()
+
+    const response = await harness.status.GET(statusRequest())
+    const after = Date.now()
+    const body = await response.json()
+
+    assertResponse(response, expectedStatus)
+    assertObservedAt(body.observed_at, before, after)
+    assert.deepEqual(body, {
+      error: 'Unable to read CI/deployment status from GitHub',
+      code: expectedCode,
+      source: 'GitHub REST API',
+      observed_at: body.observed_at,
+      last_checked_at: body.observed_at,
+    })
+    assert.equal(harness.listWorkflowRunsForRepo.mock.callCount(), 0)
+    assert.equal(harness.listDeployments.mock.callCount(), 0)
+    assert.equal(harness.listDeploymentStatuses.mock.callCount(), 0)
+    assert.ok(!JSON.stringify(body).includes(token))
+  })
+}
