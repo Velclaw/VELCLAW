@@ -26,7 +26,7 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 })
 
-/** Generates metadata for the Velclaw domain role identified by the request's Host header. */
+/** Builds metadata for the Velclaw domain role associated with the request host. */
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers()
   const role = getVelclawDomainRole(requestHeaders.get('host'))
@@ -58,7 +58,7 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 }
 
-/** Wraps every page in shared providers and emits structured data for the request's domain role. */
+/** Wraps every route in shared providers and emits structured data for the request's domain role. */
 export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {

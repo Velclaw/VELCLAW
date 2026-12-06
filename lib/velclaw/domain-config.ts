@@ -63,7 +63,7 @@ export const VELCLAW_DOMAIN_ROLE_CONTENT = {
   },
 } as const
 
-/** Maps a hostname, with or without a port, to a role and defaults unknown hosts to the platform role. */
+/** Maps a hostname to its Velclaw role, defaulting unknown or missing hosts to the platform. */
 export function getVelclawDomainRole(hostname: string | null | undefined): VelclawDomainRole {
   return DOMAIN_ROLE_BY_HOST[(hostname || '').toLowerCase().split(':')[0]] || 'platform'
 }
