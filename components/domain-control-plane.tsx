@@ -41,38 +41,38 @@ type Domain = {
 
 const seedDomains: Domain[] = [
   {
-    name: 'velclaw.com',
-    tld: '.com',
-    registrar: 'Connected registrar',
-    status: 'active',
-    expires: '2027-08-14',
+    name: 'velclaw.site',
+    tld: '.site',
+    registrar: 'Vercel',
+    status: 'pending',
+    expires: 'Not verified',
     autoRenew: true,
-    nameservers: ['ns1.velclaw.cfd', 'ns2.velclaw.cfd'],
-    dns: 8,
-    ssl: 'live',
-    target: 'Production',
+    nameservers: ['Not verified', 'Not verified'],
+    dns: 0,
+    ssl: 'pending',
+    target: 'Platform',
   },
   {
     name: 'velclaw.app',
     tld: '.app',
-    registrar: 'Connected registrar',
-    status: 'active',
-    expires: '2027-10-03',
+    registrar: 'Vercel',
+    status: 'pending',
+    expires: 'Not verified',
     autoRenew: true,
-    nameservers: ['ns1.velclaw.cfd', 'ns2.velclaw.cfd'],
-    dns: 6,
-    ssl: 'live',
+    nameservers: ['Not verified', 'Not verified'],
+    dns: 0,
+    ssl: 'pending',
     target: 'Application',
   },
   {
     name: 'velclaw.dev',
     tld: '.dev',
-    registrar: 'Connected registrar',
-    status: 'attention',
-    expires: '2027-03-28',
+    registrar: 'Vercel',
+    status: 'pending',
+    expires: 'Not verified',
     autoRenew: false,
-    nameservers: ['Pending registrar sync', 'Pending registrar sync'],
-    dns: 2,
+    nameservers: ['Not verified', 'Not verified'],
+    dns: 0,
     ssl: 'pending',
     target: 'Developer',
   },
@@ -81,7 +81,7 @@ const seedDomains: Domain[] = [
 const dnsRecords = [
   ['A', '@', '76.76.21.21', '300'],
   ['CNAME', 'www', 'cname.velclaw.host', '300'],
-  ['CNAME', 'docs', 'docs.velclaw.cfd', '300'],
+  ['CNAME', 'docs', 'velclaw.dev', '300'],
   ['TXT', '@', 'velclaw-verification=••••••••', '3600'],
   ['MX', '@', 'mx1.mail.provider', '3600'],
 ]
@@ -124,7 +124,18 @@ export function DomainControlPlane() {
   /** Adds valid-looking input as a pending in-memory domain and selects it. */
   const addDomain = () => {
     const normalized = newDomain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '')
-    if (!normalized || !normalized.includes('.')) return
+    const validDomain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(normalized)
+    if (!validDomain) {
+      setNotice('Enter a valid domain name')
+      window.setTimeout(() => setNotice(''), 3200)
+      return
+    }
+
+    if (domains.some((domain) => domain.name === normalized)) {
+      setNotice(normalized + ' is already managed')
+      window.setTimeout(() => setNotice(''), 3200)
+      return
+    }
 
     const tld = '.' + normalized.split('.').pop()
     const domain: Domain = {
@@ -145,14 +156,19 @@ export function DomainControlPlane() {
     setNewDomain('')
     setShowAdd(false)
     setTab('overview')
-    setNotice(`${normalized} added to the Velclaw control plane`)
+    setNotice(normalized + ' added to the Velclaw control plane')
     window.setTimeout(() => setNotice(''), 3200)
   }
 
   /** Writes a nameserver to the Clipboard API when available, then shows a transient notice. */
   const copyNameserver = async (value: string) => {
-    await navigator.clipboard?.writeText(value)
-    setNotice(`${value} copied`)
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard API unavailable')
+      await navigator.clipboard.writeText(value)
+      setNotice(value + ' copied')
+    } catch {
+      setNotice('Copy failed. Copy ' + value + ' manually.')
+    }
     window.setTimeout(() => setNotice(''), 2200)
   }
 
@@ -190,8 +206,8 @@ export function DomainControlPlane() {
             <div className="mb-3 text-[10px] uppercase tracking-[0.16em] text-zinc-600">DNS boundary</div>
             <div className="border border-violet-400/20 bg-violet-500/[0.04] p-3">
               <div className="flex items-center gap-2 text-xs text-zinc-300"><Wifi size={13} className="text-violet-300" /> Velclaw DNS</div>
-              <div className="mt-1 font-mono text-[10px] text-zinc-600">ns1.velclaw.cfd</div>
-              <div className="font-mono text-[10px] text-zinc-600">ns2.velclaw.cfd</div>
+              <div className="mt-1 font-mono text-[10px] text-zinc-600">External registrar / Vercel</div>
+              <div className="font-mono text-[10px] text-zinc-600">Provider-managed DNS</div>
             </div>
           </div>
         </aside>
@@ -321,12 +337,12 @@ export function DomainControlPlane() {
                           <div className="text-sm font-semibold">DNS health</div>
                           <div className="mt-1 text-[11px] text-zinc-600">Authoritative routing and edge status</div>
                         </div>
-                        <span className="flex items-center gap-2 text-xs text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-current" /> Operational</span>
+                        <span className={`flex items-center gap-2 text-xs ${selected.status === 'active' ? 'text-emerald-300' : 'text-amber-300'}`}><span className="h-1.5 w-1.5 rounded-full bg-current" /> {selected.status === 'active' ? 'Operational' : 'Awaiting verification'}</span>
                       </div>
                       <div className="grid divide-y divide-white/[0.06] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                         {[
-                          ['Authoritative DNS', 'Velclaw DNS'],
-                          ['Nameservers', selected.nameservers[0].includes('Pending') ? 'Not configured' : '2 active'],
+                          ['Authoritative DNS', selected.status === 'active' ? 'Velclaw DNS' : 'Pending verification'],
+                          ['Nameservers', selected.nameservers.every((value) => !value.toLowerCase().includes('verified') && !value.toLowerCase().includes('configure')) ? '2 active' : 'Not configured'],
                           ['SSL', selected.ssl === 'live' ? 'Live' : 'Pending'],
                         ].map(([label, value]) => (
                           <div key={String(label)} className="p-4">
