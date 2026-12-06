@@ -1,0 +1,60 @@
+name: PR 265 Prettier Repair
+
+on:
+  push:
+    branches:
+      - feat/ecosystem-admin-dashboard
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pr265-prettier-repair
+  cancel-in-progress: true
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: feat/ecosystem-admin-dashboard
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.1
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Format dashboard page
+        run: pnpm exec prettier --write app/ecosystem/page.tsx
+
+      - name: Validate formatting diff
+        run: git diff --check
+
+      - name: Commit formatted file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- app/ecosystem/page.tsx; then
+            echo "No formatting changes required."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/ecosystem/page.tsx
+          git commit -m "fix: format ecosystem dashboard with Prettier"
+          git push origin HEAD:feat/ecosystem-admin-dashboard
