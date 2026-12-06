@@ -1,0 +1,46 @@
+name: PR 265 Cloudflare Preview Preflight
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pr265-cloudflare-preview-preflight.yml'
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  cloudflare-read-access:
+    if: github.event.pull_request.head.ref == 'feat/ecosystem-admin-dashboard' && github.event.pull_request.head.repo.full_name == 'Velclaw/VELCLAW'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Verify shared token without exposing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is not configured as a repository Actions secret."
+            exit 1
+          fi
+          check_account() {
+            local account_id="$1"
+            local label="$2"
+            local body code
+            body="$(mktemp)"
+            code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
+              "https://api.cloudflare.com/client/v4/accounts/$account_id/workers/scripts" \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Accept: application/json')"
+            if [[ "$code" != "200" ]] || ! jq -e '.success == true and (.result | type == "array")' "$body" >/dev/null; then
+              echo "::error::$label Cloudflare API read failed (HTTP $code); token is absent, invalid, or lacks Workers Scripts Read for this account."
+              rm -f "$body"
+              exit 1
+            fi
+            echo "$label Cloudflare Workers Scripts Read: OK"
+            rm -f "$body"
+          }
+          check_account "f9b95733a2be8ca3c74ae17151cd4e30" "Primary"
+          check_account "a5dceea69760dfd41a3e906bd598a219" "AutoBot"
