@@ -6,7 +6,6 @@ on:
       - main
     paths:
       - 'app/ecosystem/page.tsx'
-      - '.github/workflows/pr265-prettier-repair.yml'
     types: [opened, synchronize, reopened]
 
 permissions:
