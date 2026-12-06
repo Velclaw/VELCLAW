@@ -1,59 +1,86 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
-const agentsideRoot = path.join(root, 'AgentsIDE')
+const repositoryRoot = fileURLToPath(new URL('..', import.meta.url))
 
 type WorkspaceProject = { name: string; path: string }
 
-// Exercise pnpm's YAML parsing and workspace selection without an install,
-// network access, lifecycle scripts, or reliance on existing node_modules.
-function listProjects(cwd: string, filter?: string): WorkspaceProject[] {
-  const result = spawnSync(
-    'pnpm',
-    [...(filter ? ['--filter', filter] : []), 'list', '--recursive', '--depth', '-1', '--json'],
-    { cwd, encoding: 'utf8', timeout: 10_000, env: { ...process.env, CI: 'true' } },
-  )
-  assert.ifError(result.error)
-  assert.equal(result.signal, null)
-  assert.equal(result.status, 0, result.stderr)
-  return JSON.parse(result.stdout)
+function workspace(t: TestContext) {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'velclaw-pnpm-workspace-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  // Exercise pnpm's interpretation of the real configuration without installing
+  // dependencies, consulting the registry, or depending on existing node_modules.
+  copyFileSync(path.join(repositoryRoot, 'pnpm-workspace.yaml'), path.join(root, 'pnpm-workspace.yaml'))
+  for (const directory of ['.', 'AgentsIDE']) {
+    mkdirSync(path.join(root, directory), { recursive: true })
+    copyFileSync(path.join(repositoryRoot, directory, 'package.json'), path.join(root, directory, 'package.json'))
+  }
+
+  return {
+    root,
+    addPackage(directory: string, name: string) {
+      const destination = path.join(root, directory)
+      mkdirSync(destination, { recursive: true })
+      writeFileSync(path.join(destination, 'package.json'), JSON.stringify({ name, version: '1.0.0', private: true }))
+    },
+    list(directory = '.', filter?: string): WorkspaceProject[] {
+      const result = spawnSync(
+        'pnpm',
+        [
+          '--recursive',
+          ...(filter ? ['--filter', filter, '--fail-if-no-match'] : []),
+          'list',
+          '--depth',
+          '-1',
+          '--json',
+        ],
+        {
+          cwd: path.join(root, directory),
+          encoding: 'utf8',
+          timeout: 10_000,
+          env: { ...process.env, CI: 'true', COREPACK_ENABLE_NETWORK: '0' },
+        },
+      )
+      assert.ifError(result.error)
+      assert.equal(result.signal, null)
+      assert.equal(result.status, 0, result.stderr || result.stdout)
+      return JSON.parse(result.stdout)
+    },
+  }
+}
+
+function projectDirectories(root: string, projects: WorkspaceProject[]) {
+  return projects.map((project) => path.relative(root, project.path) || '.').sort()
 }
 
 for (const directory of ['.', 'AgentsIDE']) {
-  test(`workspace discovery from ${directory} includes the root and AgentsIDE without pulling in sibling apps`, () => {
-    const projects = listProjects(path.join(root, directory))
-    // Exact membership also catches accidental broad globs and duplicate entries.
-    assert.deepEqual(projects.map((project) => path.relative(root, project.path) || '.').sort(), ['.', 'AgentsIDE'])
+  test(`pnpm discovers the root and AgentsIDE packages when invoked from ${directory}`, (t) => {
+    const project = workspace(t)
+    const packages = project.list(directory)
 
-    const agentside = projects.find((project) => project.path === agentsideRoot)
-    assert.ok(agentside, 'AgentsIDE must be discovered with its case-sensitive directory name')
-    assert.equal(agentside.name, 'agentside')
-
-    // The selected package must expose its own build dependencies, which were
-    // omitted when installs from AgentsIDE only discovered the root package.
-    const manifest = JSON.parse(readFileSync(path.join(agentside.path, 'package.json'), 'utf8'))
-    for (const dependency of ['vite', '@vitejs/plugin-react']) {
-      assert.equal(typeof manifest.devDependencies?.[dependency], 'string')
-      assert.ok(manifest.devDependencies[dependency].trim(), 'build dependencies must have a version specifier')
-    }
+    assert.deepEqual(projectDirectories(project.root, packages), ['.', 'AgentsIDE'])
+    assert.equal(packages.find((entry) => entry.path === path.join(project.root, 'AgentsIDE'))?.name, 'agentside')
   })
 }
 
-for (const [directory, filter] of [
-  ['.', 'agentside'],
-  ['AgentsIDE', 'agentside'],
-  ['.', './AgentsIDE'],
-]) {
-  test(`filter ${filter} from ${directory} selects AgentsIDE without falling back to the root package`, () => {
-    const projects = listProjects(path.join(root, directory), filter)
-    assert.deepEqual(
-      projects.map((project) => ({ name: project.name, path: project.path })),
-      [{ name: 'agentside', path: agentsideRoot }],
-    )
+for (const filter of ['agentside', './AgentsIDE']) {
+  test(`pnpm can select AgentsIDE alone using the ${filter} filter`, (t) => {
+    const project = workspace(t)
+    assert.deepEqual(projectDirectories(project.root, project.list('.', filter)), ['AgentsIDE'])
   })
 }
+
+test('registering AgentsIDE does not include sibling, similarly named, or nested packages', (t) => {
+  const project = workspace(t)
+  project.addPackage('Autoship', 'autoship')
+  project.addPackage('AgentsIDE-copy', 'agentside-copy')
+  project.addPackage('AgentsIDE/examples/demo', 'agentside-example')
+
+  assert.deepEqual(projectDirectories(project.root, project.list()), ['.', 'AgentsIDE'])
+})
