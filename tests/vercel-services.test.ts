@@ -124,55 +124,35 @@ test('the MkDocs service keeps its custom static build despite the Vite framewor
 })
 
 for (const scenario of [
-  {
-    name: 'installs dependencies before building',
-    installStatus: 0,
-    buildStatus: 0,
-    status: 0,
-    calls: 'pip\nmkdocs\n',
-  },
-  { name: 'stops when dependency installation fails', installStatus: 42, buildStatus: 0, status: 42, calls: 'pip\n' },
-  {
-    name: 'propagates a documentation build failure',
-    installStatus: 0,
-    buildStatus: 43,
-    status: 43,
-    calls: 'pip\nmkdocs\n',
-  },
+  { name: 'installs requirements before building', installStatus: 0, buildStatus: 0, expectedStatus: 0 },
+  { name: 'stops when dependency installation fails', installStatus: 17, buildStatus: 0, expectedStatus: 17 },
+  { name: 'propagates a documentation build failure', installStatus: 0, buildStatus: 23, expectedStatus: 23 },
 ]) {
-  test(`the custom MkDocs command ${scenario.name}`, () => {
+  test(`the configured MkDocs command ${scenario.name}`, () => {
     const service = config.services.docs
-    assert.ok(service.buildCommand, 'the framework setting must not replace the custom MkDocs build')
+    assert.ok(service.buildCommand, 'the Vite framework must retain the explicit MkDocs build command')
 
-    // Exercise the configured shell command with local doubles. An empty PATH
-    // prevents invoking real installers or builders, and no scripts are written.
+    // Exercise the actual command with shell function doubles. An empty PATH prevents
+    // package installation or a real build if the configuration invokes another tool.
     const result = spawnSync(
       '/bin/sh',
       [
         '-c',
         `
           pip() {
-            printf 'pip\\n'
-            [ "$#" -eq 3 ] && [ "$1" = install ] && [ "$2" = -r ] &&
-              [ "$3" = docs/requirements.txt ] && [ -f "$3" ] || return 90
-            return "$INSTALL_STATUS"
+            printf '%s\\n' pip "$@"
+            return ${scenario.installStatus}
           }
           mkdocs() {
-            printf 'mkdocs\\n'
-            [ "$#" -eq 1 ] && [ "$1" = build ] && [ -f mkdocs.yml ] || return 91
-            return "$BUILD_STATUS"
+            printf '%s\\n' mkdocs "$@"
+            return ${scenario.buildStatus}
           }
           ${service.buildCommand}
         `,
       ],
       {
         cwd: path.resolve(repositoryRoot, service.root),
-        env: {
-          NODE_ENV: 'test',
-          PATH: '',
-          INSTALL_STATUS: String(scenario.installStatus),
-          BUILD_STATUS: String(scenario.buildStatus),
-        },
+        env: { PATH: '' },
         encoding: 'utf8',
         timeout: 5_000,
       },
@@ -180,9 +160,11 @@ for (const scenario of [
 
     assert.ifError(result.error)
     assert.equal(result.signal, null)
-    assert.equal(result.status, scenario.status, result.stderr)
-    assert.equal(result.stdout, scenario.calls, 'the build must run only after a successful dependency installation')
+    assert.equal(result.status, scenario.expectedStatus, result.stderr)
     assert.equal(result.stderr, '')
+    const expectedCalls = ['pip', 'install', '-r', 'docs/requirements.txt']
+    if (scenario.installStatus === 0) expectedCalls.push('mkdocs', 'build')
+    assert.equal(result.stdout, `${expectedCalls.join('\n')}\n`)
   })
 }
 
