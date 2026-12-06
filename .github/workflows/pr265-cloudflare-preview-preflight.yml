@@ -17,30 +17,41 @@ jobs:
     timeout-minutes: 5
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_WORKERS_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
     steps:
-      - name: Verify shared token without exposing it
+      - name: Discover a single token with access to both accounts
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
-            echo "::error::CLOUDFLARE_API_TOKEN is not configured as a repository Actions secret."
-            exit 1
-          fi
-          check_account() {
-            local account_id="$1"
-            local label="$2"
-            local body code
+          found=0
+          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_WORKERS_API_TOKEN CLOUDFLARE_D1_API_TOKEN; do
+            token="${!key:-}"
+            [[ -n "$token" ]] || continue
             body="$(mktemp)"
             code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
-              "https://api.cloudflare.com/client/v4/accounts/$account_id/workers/scripts" \
-              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Accept: application/json')"
-            if [[ "$code" != "200" ]] || ! jq -e '.success == true and (.result | type == "array")' "$body" >/dev/null; then
-              echo "::error::$label Cloudflare API read failed (HTTP $code); token is absent, invalid, or lacks Workers Scripts Read for this account."
-              rm -f "$body"
-              exit 1
+              'https://api.cloudflare.com/client/v4/accounts?per_page=100' \
+              -H "Authorization: Bearer $token" -H 'Accept: application/json')"
+            if [[ "$code" == "200" ]] && jq -e '.success == true and (.result | type == "array")' "$body" >/dev/null; then
+              ids="$(jq -r '[.result[].id] | join(" ")' "$body")"
+              primary=0
+              autobot=0
+              [[ " $ids " == *" f9b95733a2be8ca3c74ae17151cd4e30 "* ]] && primary=1
+              [[ " $ids " == *" a5dceea69760dfd41a3e906bd598a219 "* ]] && autobot=1
+              if (( primary && autobot )); then
+                echo "$key can read both Cloudflare accounts."
+                found=1
+                rm -f "$body"
+                break
+              else
+                echo "$key is valid but does not list both required accounts."
+              fi
+            else
+              echo "$key is absent, invalid, or lacks Accounts Read (HTTP $code)."
             fi
-            echo "$label Cloudflare Workers Scripts Read: OK"
             rm -f "$body"
-          }
-          check_account "f9b95733a2be8ca3c74ae17151cd4e30" "Primary"
-          check_account "a5dceea69760dfd41a3e906bd598a219" "AutoBot"
+          done
+          if (( ! found )); then
+            echo "::error::No existing single Actions secret has confirmed access to both Cloudflare accounts. No Cloudflare resources were changed."
+            exit 1
+          fi
