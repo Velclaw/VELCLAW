@@ -283,7 +283,11 @@ export default function EcosystemDashboardPage() {
         >
           <Icon size={15} />
           {label}
-          {id === 'projects' && <span className="ml-auto text-[10px] text-white/30">{displayProjects.length.toString().padStart(2, '0')}</span>}
+          {id === 'projects' && (
+            <span className="ml-auto text-[10px] text-white/30">
+              {displayProjects.length.toString().padStart(2, '0')}
+            </span>
+          )}
         </button>
       ))}
     </nav>
@@ -593,7 +597,8 @@ export default function EcosystemDashboardPage() {
                   <Database size={13} /> DATABASES
                 </div>
                 <div className="mt-3 text-lg font-semibold">
-                  {liveData?.cloudflare.accounts.reduce((total, account) => total + account.databases.length, 0) ?? '—'} D1 resources
+                  {liveData?.cloudflare.accounts.reduce((total, account) => total + account.databases.length, 0) ?? '—'}{' '}
+                  D1 resources
                 </div>
                 <p className="mt-1 text-[10px] leading-4 text-white/30">
                   {liveData?.cloudflare.status === 'connected'
