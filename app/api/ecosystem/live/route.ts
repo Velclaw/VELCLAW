@@ -81,9 +81,7 @@ async function getCloudflareData() {
           `https://api.cloudflare.com/client/v4/accounts/${account.id}/pages/projects`,
           `https://api.cloudflare.com/client/v4/accounts/${account.id}/d1/database?per_page=100`,
         ]
-        const responses = await Promise.all(
-          endpoints.map((url) => fetch(url, { headers, cache: 'no-store' })),
-        )
+        const responses = await Promise.all(endpoints.map((url) => fetch(url, { headers, cache: 'no-store' })))
         if (responses.some((response) => !response.ok)) {
           return { ...account, status: 'unavailable' as const, workers: [], pages: [], databases: [] }
         }
@@ -109,7 +107,12 @@ async function getCloudflareData() {
 
   const connected = accounts.filter((account) => account.status === 'connected').length
   return {
-    status: connected === accounts.length ? 'connected' as const : connected > 0 ? 'partial' as const : 'unavailable' as const,
+    status:
+      connected === accounts.length
+        ? ('connected' as const)
+        : connected > 0
+          ? ('partial' as const)
+          : ('unavailable' as const),
     accounts,
   }
 }
