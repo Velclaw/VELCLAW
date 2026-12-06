@@ -436,7 +436,7 @@ export default function EcosystemDashboardPage() {
                   <span className="text-[9px] text-white/25">{displayProjects.length} PROJECTS</span>
                 </div>
                 <div className="space-y-4">
-                  {projects.map((project) => (
+                  {displayProjects.map((project) => (
                     <button
                       key={project.id}
                       onClick={() => {
