@@ -1,4 +1,4 @@
-export type HostingProvider = 'render' | 'self-hosted' | 'velclawhost'
+export type HostingProvider = 'render' | 'self-hosted' | 'velclawhost' | 'cloudflare'
 
 export type HostingDeploymentInput = {
   userId: string
@@ -15,6 +15,7 @@ export type HostingDeploymentResult = {
   externalId: string | null
   url: string | null
   status: 'queued' | 'building' | 'waiting_approval' | 'ready' | 'failed'
+  logs?: string[]
 }
 
 export interface HostingProviderAdapter {
@@ -27,6 +28,7 @@ export function getHostingProvider(): HostingProvider {
   const provider = (process.env.VELCLAW_HOSTING_PROVIDER || 'self-hosted').toLowerCase()
   if (provider === 'render') return 'render'
   if (provider === 'velclawhost') return 'velclawhost'
+  if (provider === 'cloudflare') return 'cloudflare'
   return 'self-hosted'
 }
 
