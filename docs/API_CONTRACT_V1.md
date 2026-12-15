@@ -121,7 +121,7 @@ Rules:
     "projectName": "example-app",
     "repoUrl": "https://github.com/acme/example-app",
     "branch": "main",
-    "requestedCommit": "0123456789abcdef0123456789abcdef01234567",
+    "commitSha": "0123456789abcdef0123456789abcdef01234567",
     "observedCommit": null,
     "status": "queued",
     "createdAt": "2026-12-16T00:00:00Z"
@@ -134,7 +134,7 @@ Rules:
 
 **Route:** `GET /api/v1/deployments/{id}`
 
-Returns the deployment owned by the authenticated tenant, including requested/observed commit and lifecycle status. Cross-tenant identifiers must return the same not-found response as unknown identifiers to avoid resource enumeration.
+Returns the deployment owned by the authenticated tenant, including `commitSha` (the requested/pinned commit for backward compatibility), `observedCommit` (the commit actually checked out/built), and lifecycle status. Do not rename or remove `commitSha` in v1: the existing VELCLAW adapter response type reads that field. Cross-tenant identifiers must return the same not-found response as unknown identifiers to avoid resource enumeration.
 
 Canonical deployment statuses:
 - `queued`
@@ -203,11 +203,11 @@ VelclawHost returns the binding result and its observed routing state. It does n
 }
 ```
 
-The assignment reference must be authenticated: use a signed, short-lived assertion or a server-to-server lookup with narrowly scoped credentials. The exact mechanism is a follow-up implementation decision; do not trust the `verifiedBy` string as proof.
+**Selected v1 trust mechanism: server-to-server assignment lookup.** VelclawHost calls a private VELCLAW Domain Engine endpoint, proposed as `GET /internal/v1/domain-assignments/{domainAssignmentId}`, using a dedicated service credential with the `domain-assignments:read` scope. The lookup must return tenantId, projectId, normalized hostname, verificationStatus, assignmentStatus and expiresAt. VelclawHost compares every field to the authenticated deployment and bind request; only `verificationStatus=verified`, `assignmentStatus=verified` and a non-expired assignment are eligible. This lookup endpoint is a proposed addition and is not claimed to exist today. The `verifiedBy` field is removed from the bind request: a caller-controlled label is not proof of verification.
 
 ## 6. Idempotency and retry semantics
 
-For every mutating integration request, support an `Idempotency-Key` header. Minimum scope is authenticated tenant + HTTP method + normalized route + key.
+For every mutating integration request, support an `Idempotency-Key` header. The existing VELCLAW adapter does not currently send this header; it becomes mandatory only after the adapter and VelclawHost are upgraded together. During rollout, the server may accept requests without the header behind an explicitly documented compatibility window, then enforce it for v1 clients. Minimum scope is authenticated tenant + HTTP method + normalized route + key.
 
 Requirements:
 - Key is opaque, 16–128 characters; clients generate a high-entropy value and reuse it only for retries of the same logical operation.
@@ -227,8 +227,9 @@ For domain binding, additionally enforce uniqueness for an active `domainAssignm
 
 - Require TLS and `Authorization: Bearer <token>` for VELCLAW-to-VelclawHost calls.
 - Tokens must be stored only in server-side secret configuration; never expose them to browser clients, logs, OpenAPI examples or Git.
-- Use a dedicated service identity, short-lived credentials where supported, rotation and revocation.
-- Authorize by explicit scopes, at minimum `deployments:write`, `deployments:read`, `runtime:operate`, and `domains:bind`.
+- Use a dedicated service identity, short-lived credentials where supported, rotation and revocation. The existing VELCLAW adapter already sends a Bearer token from `VELCLAWHOST_API_TOKEN`; v1 formalizes this as a service credential, but token issuance, validation and rotation remain implementation work.
+- Authorize by explicit scopes: `deployments:write`, `deployments:read`, `runtime:operate`, and `domains:bind`; the separate Domain Engine lookup credential needs `domain-assignments:read`.
+- Resolve tenant/project identity from the validated service principal or an explicit server-side service-to-tenant mapping. The adapter must not send arbitrary `userId` or `tenantId` fields as proof of identity.
 - Bind each credential to tenant/project boundaries where feasible. Reject missing or insufficient scopes with 401/403.
 - The current source accepts Bearer token or Auth.js session authentication. Session authentication is for interactive users; automated integration should use a dedicated service credential and must not reuse a human browser session.
 
@@ -279,13 +280,15 @@ Never return stack traces, filesystem paths, SQL details, provider credentials o
 
 ## 9. Compatibility gaps to close before implementation
 
-1. The VELCLAW adapter currently sends `projectName`, `repoUrl`, `branch`, `commitSha` and `customDomain`, but does not forward the common interface's `userId` or `env`. Do not solve this by blindly forwarding arbitrary user IDs or secret values; derive identity from the service credential and design a separate secret-reference mechanism.
-2. The adapter currently expects `payload.deployment` and throws a generic Error for non-2xx responses. It should later parse the standard error envelope and preserve status/code/requestId.
-3. The observed API has deployment create/read routes but the production base URL, token scopes and live behavior have not been verified in this design task.
-4. The control plane can fall back to file/in-memory state and queue modes; production configuration must prove durable persistence before reliability claims.
-5. The runtime worker keeps runtime/port bookkeeping in memory; restart recovery and orphan-container reconciliation require a separate implementation design.
-6. Existing domain endpoints and direct DNS CRUD overlap with VELCLAW's intended Domain Engine ownership. Product-managed subdomains must have one source of truth.
-7. Existing domain documentation conflicts on canonical hostnames. This PR deliberately does not resolve that product/domain decision.
+1. The VELCLAW adapter sends `commitSha` in deployment requests and reads `deployment.commitSha` in responses. Preserve `commitSha` as the v1 request/response field; add `observedCommit` for the actual runtime revision. Do not rename it to `requestedCommit` in v1.
+2. The adapter does not currently send `Idempotency-Key`; it must generate and reuse a key per logical create/execute/bind operation before the server can enforce the header.
+3. The adapter does not forward the common interface's `userId` or `env`. Derive identity from the service credential; design a separate secret-reference mechanism and never forward secret values.
+4. The adapter currently expects `payload.deployment` and throws a generic Error for non-2xx responses. It should later parse the standard error envelope and preserve status/code/requestId.
+5. The observed API has deployment create/read routes but the production base URL, token scopes and live behavior have not been verified in this design task.
+6. The control plane can fall back to file/in-memory state and queue modes; production configuration must prove durable persistence before reliability claims.
+7. The runtime worker keeps runtime/port bookkeeping in memory; restart recovery and orphan-container reconciliation require a separate implementation design.
+8. Existing domain endpoints and direct DNS CRUD overlap with VELCLAW's intended Domain Engine ownership. Product-managed subdomains must have one source of truth.
+9. Existing domain documentation conflicts on canonical hostnames. This PR deliberately does not resolve that product/domain decision.
 
 ## 10. Acceptance criteria for this design
 
