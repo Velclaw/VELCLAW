@@ -1,0 +1,406 @@
+openapi: 3.1.0
+info:
+  title: VELCLAW to VelclawHost Integration Contract
+  version: 1.0.0
+  description: |
+    Proposed design contract for deployment orchestration and verified domain
+    binding. This schema is normative for the proposed v1 integration, not a
+    statement that every behavior is implemented or deployed today. See
+    docs/API_CONTRACT_V1.md for ownership, idempotency, security and migration
+    notes.
+servers:
+  - url: https://{velclawHostApi}
+    description: Configure with the verified VelclawHost API origin; no production hostname is assumed.
+    variables:
+      velclawHostApi:
+        default: api.example.invalid
+security:
+  - serviceBearer: []
+paths:
+  /api/v1/health:
+    get:
+      operationId: getServiceHealth
+      summary: Read service health
+      security: []
+      responses:
+        '200':
+          description: Service health response.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Discover enabled control-plane and runtime capabilities
+      responses:
+        '200':
+          description: Capability flags; callers must distinguish control-plane-only from executable runtime mode.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/deployments:
+    post:
+      operationId: createDeployment
+      summary: Queue a deployment
+      description: |
+        Existing route. Proposed v1 requires tenant identity to be derived from
+        the authenticated service principal. Never pass secret values in this
+        request. Reuse the same Idempotency-Key when retrying an uncertain
+        request.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDeploymentRequest'
+      responses:
+        '202':
+          description: Deployment accepted and queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateDeploymentResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listDeployments
+      summary: List deployments visible to the authenticated tenant
+      responses:
+        '200':
+          description: Deployment collection.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deployments:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Deployment'
+                required: [deployments]
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/deployments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+    get:
+      operationId: getDeployment
+      summary: Read deployment state
+      responses:
+        '200':
+          description: Deployment found in authenticated tenant.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deployment:
+                    $ref: '#/components/schemas/Deployment'
+                required: [deployment]
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/deployments/{id}/execute:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: executeDeployment
+      summary: Queue deployment execution
+      responses:
+        '202':
+          description: Execution accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptedOperation'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/deployments/{id}/domain/bind:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: bindVerifiedDomain
+      summary: Bind a VELCLAW-verified domain assignment to a deployment
+      description: |
+        Proposed integration contract on an existing route. VELCLAW Domain
+        Engine remains the source of truth for ownership and verification.
+        VelclawHost must validate the assignment reference through a trusted
+        server-to-server mechanism; the verifiedBy string alone is not proof.
+        This operation must not mutate DNS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindDomainRequest'
+      responses:
+        '200':
+          description: Existing binding returned (idempotent replay).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindDomainResponse'
+        '201':
+          description: New binding created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindDomainResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/DomainNotVerified'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    serviceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque service token
+      description: Dedicated server-side service credential with tenant binding and explicit scopes.
+  parameters:
+    DeploymentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Reuse for retries of the same logical mutation. Same key with a different request fingerprint returns 409.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  schemas:
+    CreateDeploymentRequest:
+      type: object
+      additionalProperties: false
+      required: [projectName, repoUrl, branch]
+      properties:
+        projectName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        repoUrl:
+          type: string
+          format: uri
+          pattern: '^https://github\\.com/[^/]+/[^/]+(?:\\.git)?$'
+        branch:
+          type: string
+          minLength: 1
+          maxLength: 255
+        commitSha:
+          type: [string, 'null']
+          pattern: '^[0-9a-fA-F]{40}$'
+        customDomain:
+          type: [string, 'null']
+          description: Legacy compatibility field. New integrations should bind a verified assignment after deployment creation.
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    CreateDeploymentResponse:
+      type: object
+      required: [status, deployment, requestId]
+      properties:
+        status:
+          const: queued
+        deployment:
+          $ref: '#/components/schemas/Deployment'
+        requestId:
+          type: string
+    Deployment:
+      type: object
+      required: [id, projectName, repoUrl, branch, status, createdAt]
+      properties:
+        id:
+          type: string
+        projectName:
+          type: string
+        repoUrl:
+          type: string
+          format: uri
+        branch:
+          type: string
+        requestedCommit:
+          type: [string, 'null']
+        observedCommit:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [queued, building, waiting_approval, ready, failed, stopped]
+        customDomain:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+    AcceptedOperation:
+      type: object
+      required: [status, operationId, requestId]
+      properties:
+        status:
+          type: string
+          enum: [queued, accepted]
+        operationId:
+          type: string
+        requestId:
+          type: string
+    BindDomainRequest:
+      type: object
+      additionalProperties: false
+      required: [hostname, domainAssignmentId, verifiedBy]
+      properties:
+        hostname:
+          type: string
+          description: Normalized lowercase IDNA hostname; must exactly match the verified assignment.
+        domainAssignmentId:
+          type: string
+        verifiedBy:
+          const: velclaw-domain-engine
+          description: Audit label only; not cryptographic proof of verification.
+    BindDomainResponse:
+      type: object
+      required: [binding]
+      properties:
+        binding:
+          type: object
+          required: [id, deploymentId, domainAssignmentId, hostname, status, createdAt]
+          properties:
+            id:
+              type: string
+            deploymentId:
+              type: string
+            domainAssignmentId:
+              type: string
+            hostname:
+              type: string
+            status:
+              type: string
+              enum: [pending, bound, failed, released]
+            createdAt:
+              type: string
+              format: date-time
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, retryable]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+            retryable:
+              type: boolean
+  responses:
+    ValidationError:
+      description: Invalid request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: Missing or invalid credentials.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Authenticated principal lacks required scope or resource access.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found or not visible to the authenticated tenant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Lifecycle conflict, binding conflict or idempotency-key reuse.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    DomainNotVerified:
+      description: Domain assignment is not verified, expired or eligible for binding.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Rate limit exceeded; honor Retry-After.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected internal failure; no stack trace or secret data is returned.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Temporarily unavailable; retry with exponential backoff and the same idempotency key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
