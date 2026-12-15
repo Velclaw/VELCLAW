@@ -155,9 +155,10 @@ paths:
       description: |
         Proposed integration contract on an existing route. VELCLAW Domain
         Engine remains the source of truth for ownership and verification.
-        VelclawHost must validate the assignment reference through a trusted
-        server-to-server mechanism; the verifiedBy string alone is not proof.
-        This operation must not mutate DNS.
+        VelclawHost must look up the assignment through the private VELCLAW
+        Domain Engine endpoint using a dedicated credential with
+        domain-assignments:read scope. Match tenant, project, normalized
+        hostname, verified status and expiry. This operation must not mutate DNS.
       requestBody:
         required: true
         content:
@@ -191,13 +192,17 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '502':
+          $ref: '#/components/responses/ProviderError'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
 components:
   securitySchemes:
     serviceBearer:
       type: http
       scheme: bearer
       bearerFormat: opaque service token
-      description: Dedicated server-side service credential with tenant binding and explicit scopes.
+      description: Dedicated server-side service credential. Required scopes are deployments:write, deployments:read, runtime:operate and domains:bind; the separate Domain Engine lookup uses domain-assignments:read. Tenant identity is derived from the validated principal.
   parameters:
     DeploymentId:
       name: id
@@ -210,7 +215,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Reuse for retries of the same logical mutation. Same key with a different request fingerprint returns 409.
+      description: Required for v1 mutating requests after coordinated rollout. Reuse for retries of the same logical mutation. Same key with a different request fingerprint returns 409.
       schema:
         type: string
         minLength: 16
@@ -228,7 +233,7 @@ components:
         repoUrl:
           type: string
           format: uri
-          pattern: '^https://github\\.com/[^/]+/[^/]+(?:\\.git)?$'
+          pattern: '^https://github\.com/[^/]+/[^/]+(?:\.git)?$'
         branch:
           type: string
           minLength: 1
@@ -266,8 +271,9 @@ components:
           format: uri
         branch:
           type: string
-        requestedCommit:
+        commitSha:
           type: [string, 'null']
+          description: Requested/pinned source commit; retained as the v1 compatibility field.
         observedCommit:
           type: [string, 'null']
         status:
@@ -292,16 +298,14 @@ components:
     BindDomainRequest:
       type: object
       additionalProperties: false
-      required: [hostname, domainAssignmentId, verifiedBy]
+      required: [hostname, domainAssignmentId]
+      description: Assignment ownership and verification are checked by server-to-server lookup; no caller-supplied verified flag is trusted.
       properties:
         hostname:
           type: string
           description: Normalized lowercase IDNA hostname; must exactly match the verified assignment.
         domainAssignmentId:
           type: string
-        verifiedBy:
-          const: velclaw-domain-engine
-          description: Audit label only; not cryptographic proof of verification.
     BindDomainResponse:
       type: object
       required: [binding]
@@ -400,6 +404,18 @@ components:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
       description: Temporarily unavailable; retry with exponential backoff and the same idempotency key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ProviderError:
+      description: Upstream provider failure; retry only when the operation is documented as retryable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UpstreamTimeout:
+      description: Upstream timeout; retry with the same idempotency key.
       content:
         application/json:
           schema:
