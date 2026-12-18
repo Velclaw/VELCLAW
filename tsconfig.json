@@ -33,7 +33,11 @@
     "Velclaw/**",
     "ZsKai/**",
     "Zvelclaw/**",
+    "app/mcp/worker/**",
+    "dashboard-skeleton/**",
     "velclaw.cfd/docs/**",
-    "velclaw-pages/**"
+    "velclaw-pages/**",
+    "dashboard-skeleton/**",
+    "vite.config.ts"
   ]
 }
