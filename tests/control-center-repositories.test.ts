@@ -1,141 +1,152 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
-import { NextRequest } from 'next/server'
+import { compileFunction } from 'node:vm'
+import { NextRequest, NextResponse } from 'next/server'
+import ts from 'typescript'
 
-const routeRequire = createRequire(import.meta.url)
+const observedAt = '2026-10-21T12:00:00.000Z'
+const token = 'synthetic-connected-account-token'
 const cacheControl = 'private, no-store, max-age=0'
-const token = 'synthetic-connected-user-token'
-const repositoryFixture = {
-  id: 101,
-  name: 'workspace',
-  full_name: 'example/workspace',
-  owner: { login: 'example', type: 'Organization' },
-  html_url: 'https://github.com/example/workspace',
-  visibility: 'private' as string | null | undefined,
-  private: true,
-  archived: false,
-  default_branch: 'release',
-  language: 'TypeScript' as string | null,
-  pushed_at: '2026-10-19T10:00:00Z' as string | null,
-  updated_at: '2026-10-20T11:00:00Z',
-}
-const workflowFixture = {
-  id: 201,
-  status: 'completed',
-  conclusion: 'success' as string | null,
-  head_sha: 'abc123',
-  html_url: 'https://github.com/example/workspace/actions/runs/201',
-  updated_at: '2026-10-20T12:00:00Z',
-}
-const deploymentFixture = {
-  id: 301,
-  environment: 'production',
-  ref: 'release',
-  sha: 'abc123',
-  created_at: '2026-10-20T12:00:00Z',
-}
-const deploymentStatusFixture = {
-  state: 'success' as string | null | undefined,
-  updated_at: '2026-10-20T12:01:00Z' as string | null | undefined,
-  environment_url: 'https://workspace.example.test' as string | null | undefined,
-}
 
-function statusRequest(parameters: Record<string, string> = { owner: 'example', repo: 'workspace' }) {
-  const url = new URL('https://example.test/api/control-center/repositories/status')
-  url.search = new URLSearchParams(parameters).toString()
-  return new NextRequest(url)
-}
+const routeFiles = {
+  inventory: '../app/api/control-center/repositories/route.ts',
+  status: '../app/api/control-center/repositories/status/route.ts',
+} as const
 
-function createHarness(t: TestContext) {
-  const getServerSession = t.mock.fn(async (): Promise<unknown> => ({ user: { id: 'synthetic-user' } }))
-  const getUserGitHubToken = t.mock.fn(async (_request?: NextRequest): Promise<string | null> => token)
-  const listForAuthenticatedUser = t.mock.fn()
-  const paginate = t.mock.fn(
-    async (_method: unknown, _parameters: unknown): Promise<(typeof repositoryFixture)[]> => [],
-  )
-  const get = t.mock.fn(async (_parameters: unknown) => ({ data: repositoryFixture }))
-  const listWorkflowRunsForRepo = t.mock.fn(async (_parameters: unknown) => ({
-    data: { workflow_runs: [] as (typeof workflowFixture)[] },
-  }))
-  const listDeployments = t.mock.fn(async (_parameters: unknown) => ({ data: [] as (typeof deploymentFixture)[] }))
-  const listDeploymentStatuses = t.mock.fn(async (_parameters: unknown) => ({
-    data: [] as (typeof deploymentStatusFixture)[],
-  }))
-  const client = {
-    paginate,
-    rest: {
-      repos: { listForAuthenticatedUser, get, listDeployments, listDeploymentStatuses },
-      actions: { listWorkflowRunsForRepo },
-    },
-  }
-  const constructOctokit = t.mock.fn((_options: { auth: string }) => client)
-  class Octokit {
-    constructor(options: { auth: string }) {
-      return constructOctokit(options)
-    }
-  }
+// Execute the actual handlers with isolated imports. This avoids loading the
+// session/database stack and needs no global module hooks or experimental flags.
+const routeModules = Object.fromEntries(
+  Object.entries(routeFiles).map(([name, path]) => {
+    const file = new URL(path, import.meta.url)
+    const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017 },
+      fileName: file.pathname,
+    })
+    return [name, compileFunction(outputText, ['require', 'exports'], { filename: file.pathname })]
+  }),
+)
 
-  // Load the real handlers through tsx, replacing only their external boundaries.
-  // Restore the cache synchronously so no session, database, or GitHub state leaks
-  // between tests; NextRequest and NextResponse remain real framework objects.
-  const dependencies = new Map([
-    [routeRequire.resolve('../lib/session/get-server-session'), { getServerSession }],
-    [routeRequire.resolve('../lib/github/user-token'), { getUserGitHubToken }],
-    [routeRequire.resolve('@octokit/rest'), { Octokit }],
-  ])
-  const inventoryPath = routeRequire.resolve('../app/api/control-center/repositories/route')
-  const statusPath = routeRequire.resolve('../app/api/control-center/repositories/status/route')
-  const previous = new Map(
-    [...dependencies.keys(), inventoryPath, statusPath].map((id) => [id, routeRequire.cache[id]]),
-  )
-  let routes
-  try {
-    for (const [id, exports] of dependencies) {
-      routeRequire.cache[id] = { id, filename: id, loaded: true, exports } as NodeModule
-    }
-    delete routeRequire.cache[inventoryPath]
-    delete routeRequire.cache[statusPath]
-    routes = {
-      inventory: routeRequire(inventoryPath) as typeof import('../app/api/control-center/repositories/route'),
-      status: routeRequire(statusPath) as typeof import('../app/api/control-center/repositories/status/route'),
-    }
-  } finally {
-    for (const [id, cached] of previous) {
-      if (cached) routeRequire.cache[id] = cached
-      else delete routeRequire.cache[id]
-    }
-  }
-
+function repository(overrides = {}) {
   return {
-    ...routes,
-    getServerSession,
-    getUserGitHubToken,
-    constructOctokit,
-    listForAuthenticatedUser,
-    paginate,
-    get,
-    listWorkflowRunsForRepo,
-    listDeployments,
-    listDeploymentStatuses,
+    id: 42,
+    name: 'workspace',
+    full_name: 'example/workspace',
+    owner: { login: 'example', type: 'Organization' },
+    html_url: 'https://github.com/example/workspace',
+    visibility: 'private',
+    private: true,
+    archived: false,
+    default_branch: 'release',
+    language: 'TypeScript',
+    pushed_at: '2026-10-20T10:00:00Z',
+    updated_at: '2026-10-21T10:00:00Z',
+    ...overrides,
   }
 }
 
-function assertResponse(response: Response, status = 200) {
-  assert.equal(response.status, status)
-  assert.equal(response.headers.get('Cache-Control'), cacheControl)
-  assert.match(response.headers.get('Content-Type') ?? '', /application\/json/)
+function workflow(overrides = {}) {
+  return {
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: 'synthetic-head-sha',
+    html_url: 'https://github.com/example/workspace/actions/runs/10',
+    updated_at: '2026-10-21T11:00:00Z',
+    ...overrides,
+  }
 }
 
-function assertObservedAt(value: string, before: number, after: number) {
-  assert.equal(new Date(value).toISOString(), value)
-  assert.ok(Date.parse(value) >= before && Date.parse(value) <= after)
+function deployment(id = 1) {
+  return {
+    id,
+    environment: `preview-${id}`,
+    ref: 'release',
+    sha: `synthetic-deployment-sha-${id}`,
+    created_at: '2026-10-20T12:00:00Z',
+  }
 }
 
-for (const endpoint of ['inventory', 'status'] as const) {
+function setup(t: TestContext, route: keyof typeof routeFiles) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(observedAt) })
+  const getServerSession = t.mock.fn(async (): Promise<unknown> => ({ user: { id: 'synthetic-user' } }))
+  const getUserGitHubToken = t.mock.fn(async (): Promise<string | null> => token)
+  const repos = {
+    listForAuthenticatedUser: t.mock.fn(),
+    get: t.mock.fn(async () => ({ data: repository() })),
+    listDeployments: t.mock.fn(async (): Promise<{ data: unknown[] }> => ({ data: [] })),
+    listDeploymentStatuses: t.mock.fn(async (): Promise<{ data: unknown[] }> => ({ data: [] })),
+  }
+  const actions = {
+    listWorkflowRunsForRepo: t.mock.fn(
+      async (): Promise<{ data: { workflow_runs: unknown[] } }> => ({
+        data: { workflow_runs: [] },
+      }),
+    ),
+  }
+  const paginate = t.mock.fn(async (): Promise<unknown[]> => [])
+  const octokit = t.mock.fn(function () {
+    return { rest: { repos, actions }, paginate }
+  })
+  const imports: Record<string, unknown> = {
+    'next/server': { NextRequest, NextResponse },
+    '@octokit/rest': { Octokit: octokit },
+    '@/lib/session/get-server-session': { getServerSession },
+    '@/lib/github/user-token': { getUserGitHubToken },
+  }
+  const exports = {} as { GET: (request: NextRequest) => Promise<Response> }
+  routeModules[route]((name: string) => {
+    assert.ok(Object.hasOwn(imports, name), `Unexpected route dependency: ${name}`)
+    return imports[name]
+  }, exports)
+
+  async function get(query = '?owner=example&repo=workspace') {
+    const request = new NextRequest(
+      `https://workspace.example.test/api/control-center/repositories${route === 'status' ? '/status' : ''}${query}`,
+    )
+    const response = await exports.GET(request)
+    assert.equal(response.headers.get('cache-control'), cacheControl)
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/)
+    const text = await response.text()
+    assert.ok(!text.includes(token), 'Responses must never expose the connected account token')
+    return { status: response.status, body: JSON.parse(text), request }
+  }
+
+  return { get, getServerSession, getUserGitHubToken, octokit, paginate, repos, actions }
+}
+
+function provenance() {
+  return { source: 'GitHub REST API', observed_at: observedAt, last_checked_at: observedAt }
+}
+
+function expectedCi(overrides = {}) {
+  return {
+    state: 'no-runs',
+    status: 'no-runs',
+    conclusion: null,
+    head_sha: null,
+    url: null,
+    updated_at: null,
+    source: 'github:actions',
+    observed_at: observedAt,
+    ...overrides,
+  }
+}
+
+function expectedDeployment(id: number, overrides = {}) {
+  return {
+    ...deployment(id),
+    updated_at: deployment(id).created_at,
+    state: 'pending',
+    environment_url: null,
+    source: 'github:deployment-status',
+    observed_at: observedAt,
+    ...overrides,
+  }
+}
+
+for (const route of ['inventory', 'status'] as const) {
   for (const [label, session] of [
-    ['missing session', undefined],
-    ['null session', null],
+    ['missing session', null],
     ['missing user', {}],
     ['missing user ID', { user: {} }],
     ['empty user ID', { user: { id: '' } }],
@@ -217,7 +228,7 @@ test('inventory paginates with the connected user token and returns only public 
     count: 2,
     repositories: [
       {
-        id: 101,
+        id: 42,
         name: 'workspace',
         full_name: 'example/workspace',
         owner: 'example',
@@ -228,31 +239,43 @@ test('inventory paginates with the connected user token and returns only public 
         archived: false,
         default_branch: 'release',
         language: 'TypeScript',
-        pushed_at: repositoryFixture.pushed_at,
-        updated_at: repositoryFixture.updated_at,
+        pushed_at: privateRepository.pushed_at,
+        updated_at: privateRepository.updated_at,
         source: 'github:user-repositories',
-        observed_at: body.observed_at,
+        observed_at: observedAt,
       },
       {
-        id: 102,
-        name: 'archived-project',
-        full_name: 'another-user/archived-project',
-        owner: 'another-user',
+        id: 43,
+        name: 'archive',
+        full_name: 'member/archive',
+        owner: 'member',
         owner_type: 'User',
-        url: repositories[1].html_url,
+        url: archivedRepository.html_url,
         visibility: 'public',
         private: false,
         archived: true,
-        default_branch: 'trunk',
+        default_branch: 'release',
         language: null,
         pushed_at: null,
-        updated_at: repositoryFixture.updated_at,
+        updated_at: archivedRepository.updated_at,
         source: 'github:user-repositories',
-        observed_at: body.observed_at,
+        observed_at: observedAt,
       },
     ],
   })
-  assert.ok(!JSON.stringify(body).includes(token))
+})
+
+test('inventory reports an empty completed inventory without inserting seed repositories', async (t) => {
+  const fixture = setup(t, 'inventory')
+  const result = await fixture.get()
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.body, {
+    ...provenance(),
+    scope: 'repositories accessible to the authenticated GitHub user',
+    complete: true,
+    count: 0,
+    repositories: [],
+  })
 })
 
 for (const [visibility, isPrivate, expected] of [
