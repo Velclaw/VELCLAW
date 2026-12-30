@@ -18,7 +18,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
     const deployment = await provider.getDeployment(id)
     return NextResponse.json({ deployment }, { status: 200 })
   } catch (error) {
-    console.error('[deployments/cloudflare] status lookup failed', error)
+    console.error('[deployments/cloudflare] status lookup failed', error instanceof Error ? error.message : String(error))
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Deployment status unavailable' },
       { status: 503 },
